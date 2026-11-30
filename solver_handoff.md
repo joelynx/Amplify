@@ -37,7 +37,10 @@ Everything is stopped:
 
 ### Accounts (pipeline/accounts.json, git-ignored)
 
-- **On:** seventh and third. Both had spent their five-hour windows at the end.
+- **On:** seventh, third and ninth. Ninth was added 2026-11-30 (owner: "make sure its added to the rotation").
+- **Check of 2026-11-30 04:15** (`pipeline/check_accounts_20261130.log`): first, second, third, seventh, eighth and
+  ninth log in and pass the request check. Sixth, fourth and fifth fail with "OAuth session expired and could not be
+  refreshed" and need a fresh login before they can be turned on.
 - **Off:**
   - fourth: its login expired at 13:11, "OAuth session expired and could not be refreshed"; owner: "turn off the
     fourth account for now".
