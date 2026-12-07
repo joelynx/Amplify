@@ -56,6 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
+    read_ids,
     IMG_RE,
     OUTPUTS_DIR,
     PIPELINE_DIR,
@@ -75,12 +76,15 @@ from common import (  # noqa: E402
     question_images,
     read_json,
     teximages_dir,
+    queue_deletion,
+    queued_deletions,
     upsert_status,
     write_json,
     write_progress,
     write_text,
 )
 from run import system_prompt, user_text  # noqa: E402
+import repair  # noqa: E402
 
 # Claude Code describes its working directory in the environment block, so every question
 # runs in the same empty directory, outside any git repository.
@@ -273,6 +277,14 @@ def max_tokens_for(cfg: dict, effort: str) -> int:
     """config.solver.max_tokens (the API run's 32k), unless subscription.max_tokens_by_effort
     raises it for this effort (owner 2026-11-04: 128k at high, where 32k cut replies off)."""
     return int((sub_cfg(cfg).get("max_tokens_by_effort") or {}).get(effort) or cfg["solver"]["max_tokens"])
+
+
+def over_output_limit(cfg: dict, info: dict, effort: str) -> bool:
+    """A reply cut off at an output cap of subscription.delete_over_output_tokens (128k) or more: its
+    question is deleted, not retried (owner 2026-12-04)."""
+    limit = sub_cfg(cfg).get("delete_over_output_tokens")
+    return bool(limit and info.get("kind") == "cut" and (info.get("result") or {}).get("stop_reason") == "max_tokens"
+                and max_tokens_for(cfg, effort) >= int(limit))
 
 
 def child_env(cfg: dict, effort: str, base_url: str | None = None, tools: bool = False) -> dict:
@@ -696,9 +708,11 @@ def scope_rows(cfg: dict, app) -> list[tuple[int, str, str | None]]:
     cols = "question_id, source, solution, generated_solution"
     rows = app.execute(f"SELECT {cols} FROM questions WHERE source IN ({','.join('?' * len(srcs))})", srcs).fetchall()
     have = {r[0] for r in rows}
-    if leftover:
-        rows += [r for r in app.execute(f"SELECT {cols} FROM questions WHERE question_id IN ({','.join('?' * len(leftover))})",
-                                        sorted(leftover)) if r[0] not in have]
+    left = sorted(leftover)
+    for i in range(0, len(left), 900):  # in chunks: SQLite caps the variables of one statement (the Extra.zip import
+        part = left[i:i + 900]          # assigns 38k questions)
+        rows += [r for r in app.execute(f"SELECT {cols} FROM questions WHERE question_id IN ({','.join('?' * len(part))})",
+                                        part) if r[0] not in have]
     out = [(r[0], r[1], None if is_blank(r[3]) else (generated_effort(r[3]) or "?"))
            for r in rows if r[1] in redo or solution_kind(r[2]) in kinds or r[0] in redo_ids or r[0] in leftover]
     out.sort(key=lambda t: (rank.get(t[1], len(rank)), t[0]))
@@ -739,8 +753,11 @@ def candidates(cfg: dict, app, pc, ids: list[int] | None = None) -> list[int]:
     redo_qids = {int(k) for k in sub_cfg(cfg).get("effort_by_id") or {}}
     redo_ids = set(sub_cfg(cfg).get("redo_ids") or ())
     retry, fresh = [], []
+    gone = queued_deletions(pc)  # queued for deletion (over the output limit): never sent again
     for qid, src, gen in rows:
         r = status.get(qid)
+        if qid in gone:
+            continue
         if r is not None and r["review_from"] is not None:
             continue  # the review solve's (review_rows), with its own model and attempts
         need = effort_for(cfg, src, qid)
@@ -788,10 +805,11 @@ def review_rows(cfg: dict, app, pc, ids: list[int] | None = None) -> list[int]:
     review request never came back), and review solves the checks sent back (retry) or whose
     request failed (pending). A question no longer in the app, or whose figure cannot go, is left out."""
     out = []
+    gone = queued_deletions(pc)  # queued for deletion (over the output limit): never sent again
     for r in pc.execute("SELECT * FROM status WHERE mode IS NULL AND status IN ('needs_human_review', 'retry', 'pending') "
                         "ORDER BY question_id"):
         qid, rf = r["question_id"], r["review_from"]
-        if ids and qid not in ids:
+        if (ids and qid not in ids) or qid in gone:
             continue
         take = (rf is None or int(r["attempts"] or 0) < rf) if r["status"] == "needs_human_review" else rf is not None
         q = fetch_question(app, qid) if take else None
@@ -946,10 +964,12 @@ def interpret(out: dict, cfg: dict, version: str) -> dict:
 
 
 def store(pc, cfg: dict, qid: int, attempt: int, effort: str, info: dict, seconds: int,
-          images: list[str] | None = None) -> None:
+          images: list[str] | None = None, repair_meta: dict | None = None) -> None:
     """Persist a reply exactly where run.py's download phase puts one. The effort recorded in
     status.solverN_effort is what assemble.py writes into the attribution line; the names of the
-    images sent with the question go into the response file."""
+    images sent with the question go into the response file. A repaired reply (repair.py) keeps
+    the question's effort there; its usage row has the repair call's own effort, and the response
+    file says what was repaired."""
     st = dict(cfg["solver"], effort=effort)
     res = info["result"]
     u = res.get("usage") or {}
@@ -967,19 +987,65 @@ def store(pc, cfg: dict, qid: int, attempt: int, effort: str, info: dict, second
         **({"tools": {"tool": CALC_TOOL, "calls": info.get("tool_calls"), "turns": info.get("turns"),
                       "log": f"tools_{attempt}.jsonl", "cost_usd": res.get("total_cost_usd")}}
            if info.get("tool_calls") is not None else {}),
+        **({"repair": repair_meta} if repair_meta else {}),
     })
-    pc.execute(
-        "INSERT INTO usage (question_id, attempt, batch_id, model, effort, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, stop_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (qid, attempt, batch_id, info["model"], st["effort"], u.get("input_tokens", 0), u.get("cache_creation_input_tokens", 0),
-         u.get("cache_read_input_tokens", 0), u.get("output_tokens", 0), res.get("stop_reason"), now_iso()),
-    )
-    pc.commit()
+    record_usage(pc, qid, attempt, info, (repair_meta or {}).get("effort") or st["effort"])
     upsert_status(pc, qid, status="received", attempts=attempt, pending_attempt=None, batch_id=batch_id, batch=None,
                   prompt_version=cfg["prompt_version"],
                   **{f"solver{min(attempt, 2)}_model": st["model"], f"solver{min(attempt, 2)}_effort": st["effort"]})
     log_event(pc, qid, "sub", f"attempt {attempt} received in {seconds}s, {u.get('output_tokens')} output tokens, stop {res.get('stop_reason')}"
               + (f", sent with {len(images)} image(s)" if images else "")
-              + (f", {info['tool_calls']} calc tool call(s) in {info.get('turns')} turns" if info.get("tool_calls") is not None else ""))
+              + (f", {info['tool_calls']} calc tool call(s) in {info.get('turns')} turns" if info.get("tool_calls") is not None else "")
+              + (f", repaired: {', '.join(repair_meta['sections'])}" if repair_meta else ""))
+
+
+def record_usage(pc, qid: int, attempt: int, info: dict, effort: str) -> None:
+    """The usage row of one subscription reply (batch_id 'sub:<session>')."""
+    res = info["result"]
+    u = res.get("usage") or {}
+    pc.execute(
+        "INSERT INTO usage (question_id, attempt, batch_id, model, effort, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, stop_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (qid, attempt, BATCH_PREFIX + str(res.get("session_id")), info["model"], effort, u.get("input_tokens", 0),
+         u.get("cache_creation_input_tokens", 0), u.get("cache_read_input_tokens", 0), u.get("output_tokens", 0),
+         res.get("stop_reason"), now_iso()),
+    )
+    pc.commit()
+
+
+def store_repair_failed(pc, qid: int, attempt: int, info: dict, effort: str, why: str) -> None:
+    """A repair call whose sections did not fit or did not pass the local checks: its reply is kept
+    as repair_<n>.tex and its usage counted; the question then gets the full re-solve (same attempt)."""
+    if info.get("text") is not None:
+        write_text(q_dir(qid) / f"repair_{attempt}.tex", info["text"])
+    if info.get("result"):
+        record_usage(pc, qid, attempt, info, effort)
+    log_event(pc, qid, "sub", f"attempt {attempt}: repair call not used ({why}); full re-solve next")
+
+
+def store_local_repair(pc, cfg: dict, qid: int, attempt: int, effort: str, feedback: dict) -> None:
+    """The previous reply passes the local checks after the mechanical repairs (repair.plan 'local'):
+    it goes back to the judge as this attempt, with no model call (no usage row)."""
+    d = q_dir(qid)
+    prev = int(feedback.get("from_attempt") or attempt - 1)
+    try:
+        old = read_json(d / f"response_{prev}.json")
+    except Exception:
+        old = {}
+    write_text(d / f"solver_{attempt}.tex", feedback["previous_text"])
+    write_json(d / f"response_{attempt}.json", {
+        "model": old.get("model") or cfg["solver"]["model"], "stop_reason": old.get("stop_reason") or "end_turn",
+        "stop_details": None, "usage": {}, "collected_at": now_iso(), "transport": "local repair",
+        "repair": {"from_attempt": prev, "effort": None, "sections": [], "local": True,
+                   "errors": (feedback.get("errors") or [])[:12]},
+        **({"images": old["images"]} if old.get("images") else {}),
+    })
+    row = get_status(pc, qid)
+    model = (row[f"solver{min(prev, 2)}_model"] if row is not None else None) or cfg["solver"]["model"]
+    upsert_status(pc, qid, status="received", attempts=attempt, pending_attempt=None, batch=None,
+                  prompt_version=cfg["prompt_version"],
+                  **{f"solver{min(attempt, 2)}_model": model, f"solver{min(attempt, 2)}_effort": effort})
+    log_event(pc, qid, "sub", f"attempt {attempt}: attempt {prev}'s reply passes the local checks after the "
+                              "mechanical repairs; sent to the judge again without a model call")
 
 
 def api_failure(pc, cfg: dict, qid: int, attempt: int, why: str) -> str:
@@ -1062,18 +1128,24 @@ def logged_in_account(account_file: Path | None, login_file: Path | None) -> str
         return "unknown"
 
 
-# --- account rotation (owner 2026-11-21) --------------------------------------------------
+# --- account rotation (owner 2026-11-21; rules of 2026-12-04) -------------------------------
 # Several accounts, each logged in once under its own Claude Code config directory; the solver uses
-# one at a time, in the accounts file's order. When the active one reaches a stop, the replies still
-# running finish and the run moves to the first account in the list that is on, logged in and free.
+# one at a time. It moves on (the replies still running finish first) when the account in use
+#   1. has served about rotate_share (30%) of its five-hour window since the run moved to it (share_move), or
+#   2. reaches its five-hour stop: 75% (max 0.90 less margin_by_window 0.15) by day, 100% for a window wholly
+#      within 23:59-10:00 (hours) or resetting within 30 minutes (near_reset), or
+#   3. reaches its weekly stop: 85% (max less margin), 100% when resetting within 30 minutes (near_reset).
+# The next account is, among those on, logged in and free: one whose weekly window resets within 30 minutes,
+# then one whose five-hour window does, then the least used (pick_account, UsageCap.rank).
 # Never two accounts serving at once (Anthropic advised rotation, not a "serving" system).
 
 ACCOUNTS_FILE = PIPELINE_DIR / "accounts.json"  # git-ignored: names, config dirs, on/off, in serving order
 ACCOUNTS_HOME = Path.home() / ".claude-accounts"  # where `accounts add` puts an account's config dir
-ACCOUNTS_NOTE = ("Owner 2026-11-21: the solver rotates through these accounts one at a time, in this order. When the "
-                 "active one reaches a stop, the replies still running finish and the run moves to the first account "
-                 "here that is on, logged in and free. Each account logs in once under its own dir: in a terminal, "
-                 "set CLAUDE_CONFIG_DIR to it, run claude, type /login. Edit with run_sub.py accounts.")
+ACCOUNTS_NOTE = ("Owner 2026-11-21, rules 2026-12-04: the solver uses these accounts one at a time. It moves on after "
+                 "about 30% of a five-hour window, or at a stop (five-hour 75% by day, weekly 85%), to the account on, "
+                 "logged in and free whose weekly window resets within 30 minutes, then whose five-hour window does, "
+                 "then the least used (this list's order breaks ties). Each account logs in once under its own dir: "
+                 "in a terminal, set CLAUDE_CONFIG_DIR to it, run claude, type /login. Edit with run_sub.py accounts.")
 _ACTIVE_DIR: list[str | None] = [None]  # the config dir new claude runs start with (None: the default login)
 
 
@@ -1113,12 +1185,17 @@ def account_id(a: dict) -> str | None:
 
 
 def pick_account(accounts: list[dict], cap: "UsageCap", models, now: float | None = None,
-                 skip=(), strict: bool = False, since: bool = False) -> tuple[dict | None, tuple[float, str] | None]:
-    """The first account in serving order that is on, logged in, not in `skip` and not blocked by its
-    own readings for `models`, else (None, (the earliest time one of them frees, why)). An account with
-    room for cap.room replies at once goes before one near its stop; with strict, only such an account.
+                 skip=(), strict: bool = False, since: bool = False,
+                 prefer: str | None = None) -> tuple[dict | None, tuple[float, str] | None]:
+    """The account the rotation takes among those on, logged in, not in `skip` and not blocked by their own
+    readings for `models`, by priority (owner 2026-12-04, UsageCap.rank): one whose weekly window resets within
+    priority_reset_minutes, then one whose five-hour window does, then the least used (five-hour, then weekly;
+    the accounts file's order breaks ties). Else (None, (the earliest time one of them frees, why)). An account
+    with room for cap.room replies at once goes before one near its stop; with strict, only such an account.
+    `prefer` (the account in use) is kept when it has room, so a re-pick does not move the run for nothing.
     With since, an account's replies that ended after its last reading count against it (UsageCap.blocked)."""
-    holds, near = [], None
+    now = now if now is not None else time.time()
+    holds, roomy, near = [], [], []
     # an account marked off_at_stop goes off once its own reading puts a window at its stop (owner 2026-11-27 of
     # first: "switch on first too, but stop at the regular 70%, and then switch it off"; its weekly stop may come first)
     ending = [a for a in accounts if a.get("enabled", True) and a.get("off_at_stop") and account_id(a)
@@ -1132,7 +1209,7 @@ def pick_account(accounts: list[dict], cap: "UsageCap", models, now: float | Non
             if any(x["name"] == a["name"] for a in ending):
                 x["enabled"] = False
         save_accounts(listed)
-    for a in accounts:
+    for i, a in enumerate(accounts):
         if not a.get("enabled", True) or a["name"] in skip:
             continue
         acct = account_id(a)
@@ -1141,19 +1218,58 @@ def pick_account(accounts: list[dict], cap: "UsageCap", models, now: float | Non
         b = cap.blocked(acct, models, now, since=since)
         if b is not None:
             holds.append((b[0], f"{a['name']}: {b[1]}"))
-        elif cap.room <= 1 or cap.blocked(acct, models, now, cap.room, since=since) is None:
+            continue
+        room = cap.room <= 1 or cap.blocked(acct, models, now, cap.room, since=since) is None
+        if room and a["name"] == prefer:
             return a, None
-        else:
-            near = near or a
-    if near is not None and not strict:
-        return near, None
+        (roomy if room else near).append(((cap.rank(acct, now), i), a))
+    for group in ((roomy,) if strict else (roomy, near)):
+        if group:
+            return min(group, key=lambda x: x[0])[1], None
     return None, (min(holds) if holds else None)
+
+
+def share_move(cap: "UsageCap", active: dict, models, flying: list[str], now: float | None = None) -> dict | None:
+    """Rotation rule 1 (owner 2026-12-04: "use approximately 30% of a five hour limit"): once the account in use
+    has served cap.share of its five-hour window in this stint (UsageCap.stint_due, the replies still running
+    counted at their mean cost), the next account by priority with room for cap.room replies at once, to move to
+    once the running replies are done; else None. With no other account free, the one in use goes on serving
+    and the move comes as soon as one is (each call looks again)."""
+    now = now if now is not None else time.time()
+    if models and cap.focus and not cap.focused(cap.account, now) and any(now < u for _, u in cap.focus)             and now - cap._focus_look >= 60:  # an owner's focus account that has freed: back to it (once a minute)
+        cap._focus_look = now
+        back = pick_account(load_accounts(), cap, models, now, skip={active["name"]}, strict=True, since=True)[0]
+        if back is not None and cap.focused(account_id(back), now):
+            return back
+    if not models or not cap.stint_due(flying, now):
+        return None
+    nxt = pick_account(load_accounts(), cap, models, now, skip={active["name"]}, strict=True, since=True)[0]
+    if nxt is None and cap.stint is not None and not cap.stint.get("noted"):
+        cap.stint["noted"] = True
+        print(json.dumps({"share_served": active["name"], "used": round(cap.stint_used(now) or 0.0, 3),
+                          "next": None, "why": "no other account has room: serving on", "at": now_iso()}), flush=True)
+    return nxt
+
+
+def pick_order(accounts: list[dict], cap: "UsageCap", models, now: float | None = None) -> list[dict]:
+    """The free accounts in the order pick_account would take them (for run_sub.py accounts)."""
+    order, left = [], [{k: v for k, v in a.items() if k != "off_at_stop"} for a in accounts]  # a display switches none off
+    while True:
+        a = pick_account(left, cap, models, now, skip={x["name"] for x in order})[0]
+        if a is None:
+            return order
+        order.append(a)
+
+
+def share_why(cap: "UsageCap", active: dict) -> str:
+    return (f"{active['name']} served {cap.stint_used() or 0.0:.0%} of its {cap.share_window} window in this stint "
+            f"(share {cap.share:.0%})")
 
 
 def tail_move(cap: "UsageCap", active: dict, models, now: float | None = None) -> dict | None:
     """Account rotation before a stop: if the account in use has room for fewer than cap.room replies at
     once of every one of `models` (the last stretch before its stop, where the cap lets one or two go at a
-    time), the first other account with room for cap.room, to move to once the running replies are done;
+    time), the next other account by priority with room for cap.room, to move to once the running replies are done;
     else None. The stretch left is not lost: a later stop takes the account back while its window lasts.
     (2026-11-23: a 6-worker run spent 20 min under one reply a minute on an account at 68% of its 70%
     stop while three accounts sat free.) The other account is judged as the one in use is, with the replies
@@ -1164,6 +1280,22 @@ def tail_move(cap: "UsageCap", active: dict, models, now: float | None = None) -
                                           for m in models):
         return None
     return pick_account(load_accounts(), cap, models, now, skip={active["name"]}, strict=True, since=True)[0]
+
+
+def handover_due(cap: "UsageCap", since: float | None, now: float | None = None) -> bool:
+    """Whether a move asked at `since` has waited its usage_cap.handover_wait_min for the running replies: it goes
+    now, and the ones left finish on the account they started under (owner 2026-12-07)."""
+    now = now if now is not None else time.time()
+    return since is not None and cap.handover_wait is not None and now - since >= cap.handover_wait
+
+
+def handover_timeout(cap: "UsageCap", since: float | None, now: float | None = None) -> float | None:
+    """How long the wait for a finished reply may block while a move asked at `since` is pending (None: no move
+    pending, or no limit), so the move goes on time even when every reply still running is a long one."""
+    if since is None or cap.handover_wait is None:
+        return None
+    now = now if now is not None else time.time()
+    return max(1.0, since + cap.handover_wait - now)
 
 
 def use_account(a: dict, cap: "UsageCap") -> None:
@@ -1247,9 +1379,30 @@ class UsageCap:
         # account rotation: an account with room for fewer replies at once than this is near its stop, and the
         # rotation moves to one with room once its running replies are done (tail_move)
         self.room = max(1, int(conf.get("rotate_room", 1)))
+        # handover_wait_min (owner 2026-12-07: "Rewrite the one account at a time rule. It is worth it for this big of
+        # cost to throughput", Anthropic support having agreed): a move waits at most this long for the replies still
+        # running; those left then finish on the account they started under while the next account serves (a 1,164 s
+        # reply had held a move for 14.6 min, the run at about one reply a minute). None: wait for all, as before.
+        hw = conf.get("handover_wait_min", 3)
+        self.handover_wait = None if hw is None else 60 * float(hw)
         # reset_at: {account label: ISO time}: the owner reset that account's limits then, so its readings from before
         # are left out (a stale reading past a stop would hold the account until the old reset, never probed again)
         self.reset_at = {a: datetime.fromisoformat(t).timestamp() for a, t in (conf.get("reset_at") or {}).items()}
+        # rotate_share: {"window": w, "share": s} (owner 2026-12-04, rotation rule 1: "use approximately 30% of a five
+        # hour limit"): once the account in use has served about s of window w since the run moved to it (its stint),
+        # the run moves to the next account by priority (share_move)
+        rs = conf.get("rotate_share") or {}
+        self.share_window, self.share = rs.get("window", "five_hour"), float(rs.get("share") or 0)
+        self.stint: dict | None = None  # {"account", "since", "base": (utilization, reset) or None until a reading}
+        # priority_reset_minutes (owner 2026-12-04): when the rotation picks an account, one whose weekly window resets
+        # within this many minutes goes first, then one whose five-hour window does, then the least used (rank)
+        self.soon = 60 * float(conf.get("priority_reset_minutes", 30))
+        # focus: [{"account": label, "until": ISO time}, ...] (owner 2026-12-06 of third: "Use 3rd's 5 hour windows till
+        # 100% twice so that its weekly usage can be utilized better"): until then that account goes first whenever it
+        # has room (rank), the run stays on it past rotate_share (stint_due) and moves back to it once it frees
+        # (share_move); its stops come from the usual rules and its own one-offs (once)
+        self.focus = [(o["account"], datetime.fromisoformat(o["until"]).timestamp()) for o in conf.get("focus") or []]
+        self._focus_look = 0.0  # when share_move last looked for a focus account to move back to
         self.worst = {m: float(v) for m, v in (conf.get("reply_max_usd") or {}).items()}
         self.scale = float(conf.get("reply_cost_scale", 1.0))  # owner 2026-11-20: worst cases scaled down (0.5)
         self.max_age = 60 * float(conf.get("reading_max_age_min", 20))  # older: the account's owner may have used it since
@@ -1303,7 +1456,7 @@ class UsageCap:
         tmp.write_text(json.dumps({"accounts": {a: {"points": st["points"][-2000:], "done": st["done"][-4000:]}
                                                 for a, st in self.accounts.items()},
                                    "tokens": self.tokens, "hist": {m: xs[-2000:] for m, xs in self.hist.items()},
-                                   "active": {"account": self.account, "name": self.active_name}}),
+                                   "active": {"account": self.account, "name": self.active_name, "stint": self.stint}}),
                        encoding="utf-8")
         for i in range(20):  # a reader holding the file denies the replace on Windows (2026-11-26 17:04: a status
             try:             # check's open() stopped the reclassification); it lets go within moments
@@ -1319,7 +1472,103 @@ class UsageCap:
         self.account_file, self.login_file, self.active_name = account_file, login_file, name
         self.account = logged_in_account(account_file, login_file) or "unknown"
         self.probed = {}
+        self.start_stint()
         self._save()
+
+    def estimate(self, w: str, now: float | None = None) -> float:
+        """Window w's use now: the latest reading of its current period plus the replies finished since, at the
+        window's usage per USD; 0.0 without one (never read, or the window reset since)."""
+        now = now if now is not None else time.time()
+        last = self._last(w, now)
+        if last is None:
+            return 0.0
+        return last[1] + self._per_usd(w, now) * sum(usd for end, usd, m in self.done if end > last[0] and self._counts(w, m))
+
+    def mean_cost(self, model: str) -> float:
+        """What a reply of `model` costs on average (the last 300), else the most it is counted at."""
+        xs = [c for _, c in (self.hist.get(model) or [])[-300:]]
+        return sum(xs) / len(xs) if xs else self.most(model)
+
+    def start_stint(self, now: float | None = None) -> None:
+        """Rotation rule 1: the account in use starts a stint now. Its base is the share window's use now when a
+        reading from the last max_age gives it, else the first reading taken from now (the probe that reads a
+        stale account before any question goes)."""
+        now = now if now is not None else time.time()
+        last = self._last(self.share_window, now)
+        fresh = last is not None and last[0] >= now - self.max_age
+        self.stint = {"account": self.account, "since": now,
+                      "base": [self.estimate(self.share_window, now), last[2]] if fresh else None}
+
+    def stint_used(self, now: float | None = None) -> float | None:
+        """How much of the share window the account in use has served in its stint: the rise of its readings since
+        the base, summed over the window's periods (a reset during the stint starts the next period from 0), plus
+        the replies finished after the latest reading; None before the stint has a base."""
+        now = now if now is not None else time.time()
+        st, w = self.stint, self.share_window
+        if not st or st["account"] != self.account:
+            return None
+        pts = sorted((t, r[w][0], r[w][1]) for t, _, r in self.points if w in r and t >= st["since"])
+        if st["base"] is None:
+            if not pts:
+                return None
+            st["base"] = [pts[0][1], pts[0][2]]
+        base_u, base_reset = st["base"]
+        peaks: list[list] = []  # [reset, highest utilization] per period, in the order first seen
+        for _, u, reset in pts:
+            p = next((p for p in peaks if _same_period(p[0], reset)), None)
+            if p is None:
+                peaks.append([reset, u])
+            else:
+                p[1] = max(p[1], u)
+        used = sum(max(0.0, top - base_u) if _same_period(reset, base_reset) else top for reset, top in peaks)
+        after = max(pts[-1][0] if pts else 0.0, st["since"])
+        return used + self._per_usd(w, now) * sum(usd for end, usd, m in self.done if end > after and self._counts(w, m))
+
+    def focused(self, account: str | None, now: float | None = None) -> bool:
+        """Whether `account` is an owner's focus account now (usage_cap.focus)."""
+        now = now if now is not None else time.time()
+        return any(a == account and now < until for a, until in self.focus)
+
+    def stint_due(self, flying: list[str], now: float | None = None) -> bool:
+        """Whether the account in use has served its share (rotate_share) in this stint, counting the replies of
+        `flying` (models) still running on it at their mean cost: they finish before a move, so the stint ends
+        about there. Never for a focus account (it serves to its stop)."""
+        if self.share <= 0:
+            return False
+        now = now if now is not None else time.time()
+        if self.focused(self.account, now):
+            return False
+        used = self.stint_used(now)
+        if used is None:
+            return False
+        return used + self._per_usd(self.share_window, now) * sum(self.mean_cost(m) for m in flying) >= self.share
+
+    def rank(self, account: str, now: float | None = None) -> tuple[int, float, float]:
+        """The order the rotation takes accounts in (owner 2026-12-04: "the priority should always be the weekly
+        limit that will reset in the next 30 minutes, followed by the 5 hour limit that will reset in the next 30
+        minutes, followed by the account with the least usage"): (0 when its weekly window resets within
+        priority_reset_minutes, 1 when its five-hour window does, else 2; its five-hour use; its weekly use).
+        An owner's focus account (usage_cap.focus) comes before all of them: -1."""
+        now = now if now is not None else time.time()
+        saved, self.account = self.account, account
+        try:
+            tier = -1 if self.focused(account, now) else 2
+            for t, w in (() if tier < 0 else ((0, "seven_day"), (1, "five_hour"))):
+                last = self._last(w, now)
+                if last is not None and last[2] is not None and 0 < float(last[2]) - now <= self.soon:
+                    tier = t
+                    break
+            return tier, round(self.estimate("five_hour", now), 4), round(self.estimate("seven_day", now), 4)
+        finally:
+            self.account = saved
+
+    def rank_note(self, account: str, now: float | None = None) -> str:
+        """Why rank puts `account` where it does, for the log."""
+        tier, five, week = self.rank(account, now)
+        return ("the owner's focus account; " if tier < 0 else
+                ("weekly resets within %d min; " % (self.soon // 60)) if tier == 0 else
+                ("five-hour resets within %d min; " % (self.soon // 60)) if tier == 1 else "least used; ") + \
+            f"five-hour {five:.0%}, weekly {week:.0%}"
 
     def blocked(self, account: str, models, now: float | None = None, room: int = 1,
                 since: bool = False) -> tuple[float, str] | None:
@@ -1437,8 +1686,7 @@ class UsageCap:
                 end = datetime.fromtimestamp(reset)
                 start = end - timedelta(seconds=PERIOD[w])
                 for win, top, frm, to in self.hours:
-                    if (win == w and start.date() == end.date() and start.strftime("%H:%M:%S") >= f"{frm}:00"
-                            and end.strftime("%H:%M:%S") <= f"{to}:00"):
+                    if win == w and within_hours(start, end, frm, to):
                         stop = max(stop, top)
         return stop
 
@@ -1514,6 +1762,26 @@ class UsageCap:
         if unread:  # its probe brought no reading: tried again
             return max(now + 60, self.probed.get(model, now) + PROBE_RETRY), f"no usage reading for {model}: {', '.join(unread)}"
         return None
+
+
+def within_hours(start: datetime, end: datetime, frm: str, to: str) -> bool:
+    """Whether the period start..end lies wholly within one stretch from `frm` to `to` (local "HH:MM"); a stretch
+    whose `to` is not after `frm` runs past midnight into the next day (owner 2026-12-04: "the entire window is
+    between 11:59 PM and 10:00 AM")."""
+    fh, fm = (int(x) for x in frm.split(":"))
+    th, tm = (int(x) for x in to.split(":"))
+    span = ((th * 60 + tm) - (fh * 60 + fm)) % 1440 or 1440  # minutes
+    anchor = start.replace(hour=fh, minute=fm, second=0, microsecond=0)
+    if anchor > start:  # the stretch that holds start began the day before
+        anchor -= timedelta(days=1)
+    return end <= anchor + timedelta(minutes=span)
+
+
+def _same_period(a, b) -> bool:
+    """Whether two readings' resets are of one period of a window (resets of one period differ by seconds)."""
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) < 1800
 
 
 def _live(reading: tuple, now: float) -> bool:
@@ -1602,15 +1870,18 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                 active = pick_account(load_accounts(), cap, sorted({model_of(x) for x in queue}))[0] or rotation[0]
                 use_account(active, cap)
                 name_of[cap.account] = active["name"]
-                print(json.dumps({"rotation": [a["name"] for a in rotation], "account": active["name"], "at": now_iso()}), flush=True)
+                print(json.dumps({"rotation": [a["name"] for a in rotation], "account": active["name"],
+                                  "picked": cap.rank_note(cap.account), "at": now_iso()}), flush=True)
             for m in reread or []:
                 cap.forget(m)
                 print(json.dumps({"reread": m, "account": cap.account}), flush=True)
             started: dict = {}
             account_of: dict = {}  # the account each running reply started under
+            no_repair: set[int] = set()  # questions whose repair call was not used: the full re-solve next
             seen_list = accounts_mtime()  # an edit of the accounts file (order, on/off) applies from then on
             tried: set[str] = set()  # accounts left since the last question went out: not taken again before a wait
-            move_to = None  # an account to move to once the replies still running are done
+            move_to = None  # an account to move to once the replies still running are done, or at handover_wait_min
+            move_since = None  # when that move was asked (run_sub.handover_due)
             move_why = "serving order"
             off = False  # the active account is turned off and no other is free
             repick = False
@@ -1618,14 +1889,19 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
             def models_left() -> list[str]:
                 return sorted({model_of(x) for x in queue} - set(parked)) or sorted({model_of(x) for x in queue})
 
-            def rotate_to(a: dict, why: str) -> None:
+            def rotate_to(a: dict, why: str, left: int = 0) -> None:
                 nonlocal active
                 before = active["name"]
+                picked = cap.rank_note(account_id(a) or "")
                 use_account(a, cap)
                 active, name_of[cap.account] = a, a["name"]
                 parked.clear()  # model limits are the account's own
-                print(json.dumps({"rotate": {"from": before, "to": a["name"], "why": why}, "account": cap.account,
-                                  "at": now_iso()}), flush=True)
+                print(json.dumps({"rotate": {"from": before, "to": a["name"], "why": why, "picked": picked,
+                                             **({"left_running": left} if left else {})},
+                                  "account": cap.account, "at": now_iso()}), flush=True)
+
+            def flying_models() -> list[str]:
+                return [v[4]["solver"]["model"] for f, v in running.items() if account_of[f] == cap.account]
 
             def on_limit(model: str, info: dict, readings: dict, probe: bool = False) -> None:
                 """A limit on one model (its questions wait, the other models' go on): a refused probe
@@ -1653,18 +1929,29 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                 if rotation:
                     if accounts_mtime() != seen_list:  # the owner edited the list: its order applies from now
                         seen_list, repick = accounts_mtime(), True
-                    if repick:  # the first free account in serving order; a move waits for the running replies
-                        repick = False
+                    if repick:  # the account in use if it is still on and free, else the next by priority; a move
+                        repick = False  # waits for the running replies, at most handover_wait_min
                         listed = load_accounts()
-                        a = pick_account(listed, cap, models_left())[0]
+                        keep = None if cap.stint_due(flying_models()) else active["name"]
+                        a = pick_account(listed, cap, models_left(), prefer=keep)[0]
                         off = a is None and not any(x["name"] == active["name"] and x.get("enabled", True) for x in listed)
                         move_to = a if a is not None and a["name"] != active["name"] else None
-                        move_why = "serving order"
+                        move_why = "priority"
                         if move_to is not None and running:
                             print(json.dumps({"rotate_when_done": move_to["name"], "running": len(running)}), flush=True)
-                    if move_to is not None and not running:
-                        rotate_to(move_to, move_why)
-                        move_to = None
+                    if move_to is None and queue and stop_reason is None and not off:  # rule 1: its share served
+                        move_to = share_move(cap, active, models_left(), flying_models())
+                        if move_to is not None:
+                            move_why = share_why(cap, active)
+                            print(json.dumps({"rotate_when_done": move_to["name"], "running": len(running),
+                                              "why": move_why}), flush=True)
+                    if move_to is None:
+                        move_since = None
+                    elif move_since is None:
+                        move_since = time.time()
+                    if move_to is not None and (not running or (stop_reason is None and handover_due(cap, move_since))):
+                        rotate_to(move_to, move_why, left=len(running))  # those left finish on the account before
+                        move_to = move_since = None
                 while queue and stop_reason is None and move_to is None and not off:
                     flying = [(v[4]["solver"]["model"], started[f]) for f, v in running.items() if account_of[f] == cap.account]
                     for m in sorted({model_of(x) for x in queue} - set(parked)):
@@ -1702,12 +1989,21 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                         reset_for_redo(pc, qid, effort)
                         summary["redo"] += 1
                     qc = ccfg if review else question_cfg(cfg, qid)  # the question's own model, if assigned
+                    # a format rejection: the repaired reply, not a full re-solve (repair.py, owner 2026-12-04)
+                    fix = None if qid in no_repair else repair.plan(cfg, app, pc, qid, feedback, None)
+                    if fix == "local":
+                        store_local_repair(pc, qc, qid, attempt, effort, feedback)
+                        summary["repaired_locally"] += 1
+                        print(json.dumps({"question_id": qid, "attempt": attempt, "outcome": "repaired locally"}), flush=True)
+                        continue
                     tools = uses_tools(cfg, q["source"])
                     if tools not in system_files:
                         system_files[tools] = write_system_file(cfg, tools=True)[0]
-                    fut = ex.submit(call_claude, qc, system_files[tools], user_text(q, feedback), effort, None, images,
+                    text = repair.message(user_text(q, None), feedback) if fix == "call" else user_text(q, feedback)
+                    fut = ex.submit(call_claude, qc, system_files[tools], text,
+                                    repair.effort(cfg) if fix == "call" else effort, None, images,
                                     **({"tools_log": q_dir(qid) / f"tools_{attempt}.jsonl"} if tools else {}))
-                    running[fut] = (qid, attempt, effort, [n for n, _ in images], qc)
+                    running[fut] = (qid, attempt, effort, [n for n, _ in images], qc, feedback if fix == "call" else None)
                     started[fut], account_of[fut] = time.time(), cap.account
                     tried.clear()
                 if rotation and queue and running and stop_reason is None and move_to is None and not off:
@@ -1726,9 +2022,12 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                     until, why = min(holds.values())  # only parked or capped models' questions are left: wait as for a usage limit
                     stop_reason, paused_until = "usage limit: " + why, until
                     parked.clear()
-                done = wait(running, return_when=FIRST_COMPLETED)[0] if running else set()
+                if move_to is not None and move_since is None:
+                    move_since = time.time()
+                done = (wait(running, timeout=handover_timeout(cap, move_since if move_to is not None else None),
+                             return_when=FIRST_COMPLETED)[0] if running else set())
                 for fut in done:
-                    qid, attempt, effort, names, qc = running.pop(fut)
+                    qid, attempt, effort, names, qc, fixing = running.pop(fut)
                     out = fut.result()
                     info = interpret(out, qc, version)
                     kind = info["kind"]
@@ -1739,15 +2038,31 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                     cap.record(qc["solver"]["model"], started.pop(fut), time.time(), readings,
                                spent_usd(out, info, cap.usd_per_token()), tokens, acct_of_reply)
                     raw = save_failure(qid, attempt, out, info) if kind in ("error", "stop", "cut") else None
-                    if kind in ("ok", "cut"):
+                    if fixing is not None and kind in ("ok", "cut"):  # a repair call
+                        got = repair.merge(cfg, app, pc, qid, None, fixing, info["text"]) if kind == "ok" else None
+                        if got is not None:
+                            info["text"] = got["text"]
+                            store(pc, qc, qid, attempt, effort, info, out.get("seconds", 0), names, got["meta"])
+                            summary["repaired"] += 1
+                        else:
+                            store_repair_failed(pc, qid, attempt, info, repair.effort(cfg),
+                                                "cut off" if kind == "cut" else "sections did not fit or failed the checks")
+                            no_repair.add(qid)
+                            queue.insert(0, qid)  # the full re-solve, in the same attempt
+                            summary["repair_not_used"] += 1
+                    elif kind in ("ok", "cut"):
                         store(pc, qc, qid, attempt, effort, info, out.get("seconds", 0), names)
                         summary["received" if kind == "ok" else info["result"]["stop_reason"]] += 1
+                        if over_output_limit(cfg, info, effort):  # owner 2026-12-04: deleted, not retried
+                            queue_deletion(pc, qid, f"reply cut off at the {max_tokens_for(cfg, effort)} output token limit")
+                            summary["queued_for_deletion"] += 1
                         if info["warning"]:
                             summary["limit_warnings"] += 1
                     elif kind == "limited":
                         queue.insert(0, qid)  # nothing was used up; it goes again first
                         summary["limited"] += 1
-                        on_limit(qc["solver"]["model"], info, readings)
+                        if acct_of_reply == cap.account:  # one left running on the account before: that one's limit
+                            on_limit(qc["solver"]["model"], info, readings)
                     elif kind == "stop":
                         queue.insert(0, qid)
                         stop_reason = info["why"]
@@ -1765,7 +2080,7 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                 if stop_reason and not running:
                     if wait_on_limit and stop_reason.startswith("usage limit") and queue:
                         until = float(paused_until) if paused_until else time.time() + 900
-                        if rotation:  # the next free account in serving order, before any wait
+                        if rotation:  # the next free account by priority, before any wait
                             a, hold = pick_account(load_accounts(), cap, models_left(), skip=tried | {active["name"]})
                             if a is not None:
                                 tried.add(active["name"])
@@ -1881,12 +2196,20 @@ def show_accounts(cfg: dict, accts: list[dict], now: float | None = None) -> Non
                 state = "off"
             elif acct == active.get("account") and a["name"] == active.get("name"):
                 state = "IN USE" + (f" (stopped until {datetime.fromtimestamp(held[0]).strftime('%a %H:%M')})" if held else "") + age
+                if active.get("stint") and cap.share > 0:
+                    cap.stint = active["stint"]
+                    used = cap.stint_used(now)
+                    if used is not None:
+                        state += f", stint {used:.0%} of {cap.share:.0%}"
             else:
                 state = (f"held until {datetime.fromtimestamp(held[0]).strftime('%a %H:%M')} ({held[1]})" if held else "free") + age
         else:
             cols, state = ["", ""], "not logged in: set CLAUDE_CONFIG_DIR to its dir, run claude, /login"
         print(f"{i:>2} {a['name'][:10]:10} {'yes' if a.get('enabled', True) else 'no':3} {email[:34]:34} "
               f"{cols[0]:20} {cols[1]:20} {state}")
+    order = pick_order(accts, cap, [model], now)
+    if order:
+        print("   next by priority: " + "; ".join(f"{a['name']} ({cap.rank_note(account_id(a), now)})" for a in order))
     for w, xs in pool.items():
         mean = sum(u for u, _ in xs) / len(xs)
         room = sum(max(0.0, s - u) for u, s in xs)
@@ -1985,7 +2308,13 @@ def main() -> None:
             print(json.dumps({"question_id": qid, "source": q["source"], "status": r["status"] if r else "new",
                               "will_skip": skip, "images": len(images)}))
     elif a.cmd == "solve":
-        ids = [int(x) for x in a.ids.split(",") if x.strip()] if a.ids else None
+        ids, from_file = read_ids(a.ids)
+        if from_file:  # a tier file: its rows still in the scope, in the file's order of priority (question id)
+            scope = {t[0] for t in scope_rows(cfg, app)}
+            ids = [q for q in ids if q in scope]
+            if not ids:
+                print(f"{a.ids}: no question of it is in the subscription scope; nothing to do")
+                return
         solve(cfg, app, pc, a.n, ids, a.workers, a.wait_on_limit, a.force_unlock, reread=a.reread)
     elif a.cmd == "review":
         ids = [int(x) for x in a.ids.split(",") if x.strip()] if a.ids else None

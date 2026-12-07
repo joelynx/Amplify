@@ -153,8 +153,20 @@ def run(cfg: dict, pc, a) -> None:
     try:
         with ThreadPoolExecutor(max_workers=a.workers) as ex:
             running: dict = {}
+            moving = None  # rotation rule 1 (run_sub.share_move): the account to move to once the running batches end
             while queue or running:
-                while queue and len(running) < a.workers:
+                if active is not None and moving is None and queue:
+                    moving = run_sub.share_move(cap, active, [model], [model for x in running.values() if x[3] == cap.account])
+                    if moving is not None:
+                        print(json.dumps({"rotate_when_done": moving["name"], "running": len(running),
+                                          "why": run_sub.share_why(cap, active)}), flush=True)
+                if moving is not None and not running:
+                    print(json.dumps({"rotate": {"from": active["name"], "to": moving["name"], "why": "share served",
+                                                 "picked": cap.rank_note(run_sub.account_id(moving) or "")},
+                                      "at": now_iso()}), flush=True)
+                    run_sub.use_account(moving, cap)
+                    active, moving = moving, None
+                while queue and len(running) < a.workers and moving is None:
                     flying = [(model, s) for (_, _, s, _) in running.values()]
                     if cap.probe_due(model, flying):
                         got = run_sub.read_usage(ccfg, model, version, cap, run_sub.SUB_CWD.parent)
@@ -176,7 +188,9 @@ def run(cfg: dict, pc, a) -> None:
                     nxt, hold = run_sub.pick_account(run_sub.load_accounts(), cap, [model],
                                                      skip={active["name"]} if active else (), since=True)
                     if nxt is not None:
-                        print(json.dumps({"rotate": {"from": active and active["name"], "to": nxt["name"]}, "at": now_iso()}), flush=True)
+                        print(json.dumps({"rotate": {"from": active and active["name"], "to": nxt["name"],
+                                                     "picked": cap.rank_note(run_sub.account_id(nxt) or "")},
+                                          "at": now_iso()}), flush=True)
                         run_sub.use_account(nxt, cap)
                         active = nxt
                         continue
@@ -194,7 +208,8 @@ def run(cfg: dict, pc, a) -> None:
                     while time.time() < deadline:
                         time.sleep(min(60, max(1, deadline - time.time())))
                     if rotation:
-                        active = run_sub.pick_account(run_sub.load_accounts(), cap, [model], since=True)[0] or active
+                        active = run_sub.pick_account(run_sub.load_accounts(), cap, [model], since=True,
+                                                      prefer=active and active["name"])[0] or active
                         run_sub.use_account(active, cap)
                     continue
                 for fut in wait(running, return_when=FIRST_COMPLETED)[0]:

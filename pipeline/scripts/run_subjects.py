@@ -37,9 +37,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repair  # noqa: E402
 import run_sub  # noqa: E402
 import subjects  # noqa: E402
 from common import (  # noqa: E402
+    read_ids,
     IMG_RE,
     OUTPUTS_DIR,
     PIPELINE_DIR,
@@ -57,6 +59,8 @@ from common import (  # noqa: E402
     read_text,
     resolve_image,
     teximages_dir,
+    queue_deletion,
+    queued_deletions,
     upsert_status,
     write_progress,
     write_text,
@@ -80,7 +84,23 @@ def call_cfg(cfg: dict, review: bool = False) -> dict:
 
 def effort_for(cfg: dict, mode: str) -> str:
     s = scfg(cfg)
+    if mode == "rewrite" and s.get("rewrite_effort"):  # owner 2026-12-04: the JEE rewrite pass
+        return s["rewrite_effort"]
     return s.get("aids_effort") if mode == "aids" and s.get("aids_effort") else s["effort"]
+
+
+def routed(cfg: dict) -> dict[int, dict]:
+    """Questions routed by an import, with no classifier call (owner 2026-11-28: an import's unsolved rows go
+    to their solver first, routed by source): config.subjects.assignments_file, JSON files of
+    {question id: {"subject": a profiled subject, "mode": solve | aids | rewrite}}. Their subject and mode win
+    over the taxonomy's and the solution kind's (owner 2026-12-04: Extra.zip, with JEE and Thomas' review
+    questions on prompts of their own)."""
+    out: dict[int, dict] = {}
+    for f in scfg(cfg).get("assignments_file") or ():
+        path = REPO_DIR / f
+        if path.exists():
+            out.update({int(k): v for k, v in json.loads(path.read_text(encoding="utf-8")).items()})
+    return out
 
 
 # --- scope ----------------------------------------------------------------------------
@@ -100,14 +120,24 @@ def scope_rows(cfg: dict, app, ours: set[int] = frozenset()) -> list[dict]:
     aids_only = set(s.get("aids_only") or ())
     skip_src, skip_ids = set(s.get("aids_skip_sources") or ()), set(s.get("aids_skip_ids") or ())
     sub_solves = set(run_sub.assigned(cfg)) if aids_only else set()  # run_sub solves these whatever their solution
+    route = routed(cfg)
     out = []
     for r in app.execute("SELECT question_id, source, topic, branch, subtopic, type, latexcode, solution, "
                          "generated_solution FROM questions ORDER BY question_id"):
-        subject = subjects.subject_of(dict(r))
+        a = route.get(r["question_id"])
+        subject = a["subject"] if a else subjects.subject_of(dict(r))
         if subject not in order or r["question_id"] in hold:
             continue
         kind = run_sub.solution_kind(r["solution"])
         mode = "solve" if kind in solve_kinds else "aids" if kind in aids_kinds else None
+        if a:
+            mode = a["mode"]
+            if mode in ("solve", "rewrite") and not is_blank(r["generated_solution"]) and r["question_id"] not in ours:
+                continue
+            images, figure = subjects.attachments(cfg, dict(r), mode)
+            out.append({"id": r["question_id"], "source": r["source"], "subject": subject, "mode": mode, "kind": kind,
+                        "type": r["type"], "figure": figure, "images": len(images)})
+            continue
         if subject in aids_only and (mode == "solve" or r["question_id"] in sub_solves
                                      or (not is_blank(r["generated_solution"]) and r["question_id"] not in ours)):
             continue  # a generated solution (or the one run_sub will write) carries hints and takeaways
@@ -118,7 +148,10 @@ def scope_rows(cfg: dict, app, ours: set[int] = frozenset()) -> list[dict]:
         images, figure = subjects.attachments(cfg, dict(r), mode)
         out.append({"id": r["question_id"], "source": r["source"], "subject": subject, "mode": mode, "kind": kind,
                     "type": r["type"], "figure": figure, "images": len(images)})
-    out.sort(key=lambda x: (x["mode"] != "solve", order[x["subject"]], x["id"]))
+    # an import's routed rows after the rest, by question id: the import inserted them in the owner's priority order
+    # (owner 2026-12-04), whatever their mode and subject
+    out.sort(key=lambda x: (x["id"] in route, x["id"] if x["id"] in route else 0, x["mode"] != "solve",
+                            x["mode"] != "rewrite", order[x["subject"]], x["id"]))
     return out
 
 
@@ -134,8 +167,11 @@ def candidates(cfg: dict, app, pc, ids: list[int] | None = None) -> list[dict]:
         if missing:
             raise SystemExit(f"not in the subjects' scope: {sorted(missing)}")
     retry, fresh = [], []
+    gone = queued_deletions(pc)  # queued for deletion (over the output limit): never sent again
     for x in rows:
         r = status.get(x["id"])
+        if x["id"] in gone:
+            continue
         if r is not None and r["mode"] is not None and r["status"] == "skipped_image" and not x["figure"]:
             fresh.append(x)  # skipped before config.attach_images: now it goes with its images
             continue
@@ -255,22 +291,26 @@ def tiebreak_rows(cfg: dict, app, pc, ids: list[int] | None = None) -> list[dict
     --requeue found an accepted reply disagreeing under the tightened check), and second attempts
     received but not judged whose reply is well formed and still disagrees (checked here without
     the PDF and web compiles)."""
-    status = {r["question_id"]: r for r in pc.execute("SELECT * FROM status WHERE mode='solve' AND tiebreak=0 "
-                                                      "AND review_from IS NULL")}
+    status = {r["question_id"]: r for r in pc.execute("SELECT * FROM status WHERE mode IN ('solve', 'rewrite') "
+                                                      "AND tiebreak=0 AND review_from IS NULL")}
     rows = {x["id"]: x for x in scope_rows(cfg, app, set(status))}
+    # owner 2026-12-04 ("Implement 2", config.subjects.mismatch_to_tiebreak): a first solve that disagrees
+    # goes straight to the tie-break, so a received first attempt is checked here as a second one was
+    first = 1 if scfg(cfg).get("mismatch_to_tiebreak") else 2
+    gone = queued_deletions(pc)
     out = []
     for qid, r in sorted(status.items()):
-        if (ids and qid not in ids) or qid not in rows or int(r["attempts"] or 0) < 1:
+        if (ids and qid not in ids) or qid not in rows or int(r["attempts"] or 0) < 1 or qid in gone:
             continue
         if r["status"] == "needs_human_review" and r["answer_mismatch"]:
-            out.append(rows[qid])
-        elif r["status"] == "received" and int(r["attempts"]) >= 2:
+            out.append(dict(rows[qid], mode="solve"))
+        elif r["status"] == "received" and int(r["attempts"]) >= first:
             q = fetch_question(app, qid)
             stored = None if is_blank(q["answer"], cfg["empty_answer_sentinels"]) else q["answer"]
-            res = subjects.validate_reply(qid, read_text(q_dir(qid) / f"solver_{r['attempts']}.tex"), cfg, q, "solve",
+            res = subjects.validate_reply(qid, read_text(q_dir(qid) / f"solver_{r['attempts']}.tex"), cfg, q, r["mode"],
                                           stored, compile_checks=False)
             if res["ok"] and res.get("answer_mismatch"):
-                out.append(rows[qid])
+                out.append(dict(rows[qid], mode="solve"))
     return out
 
 
@@ -285,6 +325,7 @@ def review_rows(cfg: dict, app, pc, ids: list[int] | None = None, noisy_keys: bo
         "SELECT * FROM status WHERE mode IS NOT NULL AND status IN ('needs_human_review', 'retry', 'pending')")}
     rows = {x["id"]: x for x in scope_rows(cfg, app, set(status))}
     waiting = set() if noisy_keys else {x["id"] for x in tiebreak_rows(cfg, app, pc, ids)}
+    waiting |= queued_deletions(pc)  # queued for deletion (over the output limit): never sent again
     out = []
     for qid, r in sorted(status.items()):
         if (ids and qid not in ids) or qid not in rows or qid in waiting:
@@ -304,9 +345,10 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
     """Send the unfinished questions; with tiebreak, a third solve at config.subjects.tiebreak_effort
     for the questions tiebreak_rows names; with review, the review solve (config.subjects.review_model
     at review_effort, solve mode) for the questions review_rows names. Neither sends the stored answer.
-    Accounts rotate as in run_sub.py (owner 2026-11-21: "port the rotation"): one account at a time, in
-    pipeline/accounts.json's serving order, moving on when the active one reaches a stop. Only one of the
-    two solvers runs at a time, so no two accounts ever serve together."""
+    Accounts rotate as in run_sub.py (owner 2026-11-21: "port the rotation"; rules of 2026-12-04): one account
+    at a time from pipeline/accounts.json, moving on after its share of a five-hour window or at a stop, to the
+    next by priority (run_sub.pick_account). Only one of the solvers runs at a time, so no two accounts ever
+    serve together."""
     for other in (run_sub.LOCK, run_sub.CLASSIFY_LOCK):
         if other.exists():
             raise SystemExit(f"another run holds {other.as_posix()} (pid {other.read_text().strip()}): one at a time, "
@@ -347,16 +389,19 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                                    run_sub.CAP_STATE, run_sub.ACCOUNT_FILE)
             started: dict = {}
             account_of: dict = {}  # the account each running reply started under
+            no_repair: set[int] = set()  # questions whose repair call was not used: the full re-solve next
             active = None  # account rotation (as run_sub.solve): the accounts file's entry in use
             name_of: dict[str, str] = {}  # account -> its name in the accounts file
             if rotation:
                 active = run_sub.pick_account(run_sub.load_accounts(), cap, [model])[0] or rotation[0]
                 run_sub.use_account(active, cap)
                 name_of[cap.account] = active["name"]
-                print(json.dumps({"rotation": [a["name"] for a in rotation], "account": active["name"], "at": now_iso()}), flush=True)
+                print(json.dumps({"rotation": [a["name"] for a in rotation], "account": active["name"],
+                                  "picked": cap.rank_note(cap.account), "at": now_iso()}), flush=True)
             seen_list = run_sub.accounts_mtime()  # an edit of the accounts file (order, on/off) applies from then on
             tried: set[str] = set()  # accounts left since the last question went out: not taken again before a wait
-            move_to = None  # an account to move to once the replies still running are done
+            move_to = None  # an account to move to once the replies still running are done, or at handover_wait_min
+            move_since = None  # when that move was asked (run_sub.handover_due)
             move_why = "serving order"
             off = False  # the active account is turned off and no other is free
             repick = False
@@ -364,13 +409,15 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
             def flying() -> list[tuple[str, float]]:
                 return [(model, started[f]) for f in running if account_of[f] == cap.account]
 
-            def rotate_to(a: dict, why: str) -> None:
+            def rotate_to(a: dict, why: str, left: int = 0) -> None:
                 nonlocal active
                 before = active["name"]
+                picked = cap.rank_note(run_sub.account_id(a) or "")
                 run_sub.use_account(a, cap)
                 active, name_of[cap.account] = a, a["name"]
-                print(json.dumps({"rotate": {"from": before, "to": a["name"], "why": why}, "account": cap.account,
-                                  "at": now_iso()}), flush=True)
+                print(json.dumps({"rotate": {"from": before, "to": a["name"], "why": why, "picked": picked,
+                                             **({"left_running": left} if left else {})},
+                                  "account": cap.account, "at": now_iso()}), flush=True)
 
             while queue or running:
                 if cap.login_changed():
@@ -378,18 +425,29 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                 if rotation:
                     if run_sub.accounts_mtime() != seen_list:  # the owner edited the list: its order applies from now
                         seen_list, repick = run_sub.accounts_mtime(), True
-                    if repick:  # the first free account in serving order; a move waits for the running replies
-                        repick = False
+                    if repick:  # the account in use if it is still on and free, else the next by priority; a move
+                        repick = False  # waits for the running replies, at most handover_wait_min
                         listed = run_sub.load_accounts()
-                        a = run_sub.pick_account(listed, cap, [model])[0]
+                        keep = None if cap.stint_due([m for m, _ in flying()]) else active["name"]
+                        a = run_sub.pick_account(listed, cap, [model], prefer=keep)[0]
                         off = a is None and not any(x["name"] == active["name"] and x.get("enabled", True) for x in listed)
                         move_to = a if a is not None and a["name"] != active["name"] else None
-                        move_why = "serving order"
+                        move_why = "priority"
                         if move_to is not None and running:
                             print(json.dumps({"rotate_when_done": move_to["name"], "running": len(running)}), flush=True)
-                    if move_to is not None and not running:
-                        rotate_to(move_to, move_why)
-                        move_to = None
+                    if move_to is None and queue and stop_reason is None and not off:  # rule 1: its share served
+                        move_to = run_sub.share_move(cap, active, [model], [m for m, _ in flying()])
+                        if move_to is not None:
+                            move_why = run_sub.share_why(cap, active)
+                            print(json.dumps({"rotate_when_done": move_to["name"], "running": len(running),
+                                              "why": move_why}), flush=True)
+                    if move_to is None:
+                        move_since = None
+                    elif move_since is None:
+                        move_since = time.time()
+                    if move_to is not None and (not running or (stop_reason is None and run_sub.handover_due(cap, move_since))):
+                        rotate_to(move_to, move_why, left=len(running))  # those left finish on the account before
+                        move_to = move_since = None
                 if queue and stop_reason is None and move_to is None and not off and cap.probe_due(model, flying()):
                     got = run_sub.read_usage(ccfg, model, version, cap, run_sub.SUB_CWD.parent)
                     if got["kind"] == "limited":
@@ -420,10 +478,20 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                     else:
                         effort = scfg(cfg)["tiebreak_effort"] if tiebreak else effort_for(cfg, mode)
                     upsert_status(pc, qid, mode=mode, subject=x["subject"], **extra)
+                    # a format rejection: the repaired reply, not a full re-solve (repair.py, owner 2026-12-04)
+                    fix = None if qid in no_repair else repair.plan(cfg, app, pc, qid, feedback, mode)
+                    if fix == "local":
+                        run_sub.store_local_repair(pc, ccfg, qid, attempt, effort, feedback)
+                        summary["repaired_locally"] += 1
+                        print(json.dumps({"question_id": qid, "mode": mode, "attempt": attempt,
+                                          "outcome": "repaired locally"}), flush=True)
+                        continue
+                    text = (repair.message(subjects.user_text(q, mode, None, cfg), feedback) if fix == "call"
+                            else subjects.user_text(q, mode, feedback, cfg))
                     fut = ex.submit(run_sub.call_claude, ccfg, files[(mode, x["subject"], tools)],
-                                    subjects.user_text(q, mode, feedback, cfg), effort, None, images,
+                                    text, repair.effort(cfg) if fix == "call" else effort, None, images,
                                     q_dir(qid) / f"tools_{attempt}.jsonl" if tools else None)
-                    running[fut] = (x, attempt, effort, [name for name, _ in images])
+                    running[fut] = (x, attempt, effort, [name for name, _ in images], feedback if fix == "call" else None)
                     started[fut], account_of[fut] = time.time(), cap.account
                     tried.clear()
                 if rotation and queue and running and stop_reason is None and move_to is None and not off:
@@ -442,9 +510,12 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                             break
                         paused_until, why = held  # the usage cap: wait as for a usage limit (with rotation: move on first)
                         stop_reason = "usage limit: " + why
-                done = wait(running, return_when=FIRST_COMPLETED)[0] if running else set()
+                if move_to is not None and move_since is None:
+                    move_since = time.time()
+                done = (wait(running, timeout=run_sub.handover_timeout(cap, move_since if move_to is not None else None),
+                             return_when=FIRST_COMPLETED)[0] if running else set())
                 for fut in done:
-                    x, attempt, effort, names = running.pop(fut)
+                    x, attempt, effort, names, fixing = running.pop(fut)
                     qid, mode = x["id"], x["mode"]
                     out = fut.result()
                     info = run_sub.interpret(out, ccfg, version)
@@ -456,14 +527,30 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                     cap.record(model, started.pop(fut), time.time(), readings,
                                run_sub.spent_usd(out, info, cap.usd_per_token()), tokens, acct_of_reply)
                     raw = run_sub.save_failure(qid, attempt, out, info) if kind in ("error", "stop", "cut") else None
-                    if kind in ("ok", "cut"):
+                    if fixing is not None and kind in ("ok", "cut"):  # a repair call
+                        got = repair.merge(cfg, app, pc, qid, mode, fixing, info["text"]) if kind == "ok" else None
+                        if got is not None:
+                            info["text"] = got["text"]
+                            run_sub.store(pc, ccfg, qid, attempt, effort, info, out.get("seconds", 0), names, got["meta"])
+                            summary["repaired"] += 1
+                        else:
+                            run_sub.store_repair_failed(pc, qid, attempt, info, repair.effort(cfg),
+                                                        "cut off" if kind == "cut" else "sections did not fit or failed the checks")
+                            no_repair.add(qid)
+                            queue.insert(0, x)  # the full re-solve, in the same attempt
+                            summary["repair_not_used"] += 1
+                    elif kind in ("ok", "cut"):
                         run_sub.store(pc, ccfg, qid, attempt, effort, info, out.get("seconds", 0), names)
+                        if run_sub.over_output_limit(cfg, info, effort):  # owner 2026-12-04: deleted, not retried
+                            queue_deletion(pc, qid, f"reply cut off at the {run_sub.max_tokens_for(cfg, effort)} "
+                                                    "output token limit")
+                            summary["queued_for_deletion"] += 1
                         summary["received" if kind == "ok" else info["result"]["stop_reason"]] += 1
                     elif kind == "limited":
                         queue.insert(0, x)  # the same row, mode included, goes again after the wait
                         summary["limited"] += 1
-                        if stop_reason is None:
-                            stop_reason = "usage limit: " + info["why"]
+                        if stop_reason is None and acct_of_reply == cap.account:  # one left running on the account
+                            stop_reason = "usage limit: " + info["why"]          # before: that one's limit, not this one's
                             paused_until = info.get("resets_at")
                     elif kind == "stop":
                         queue.insert(0, x)
@@ -481,7 +568,7 @@ def solve(cfg: dict, app, pc, n: int | None, ids: list[int] | None, workers: int
                 if stop_reason and not running:
                     if wait_on_limit and stop_reason.startswith("usage limit") and queue:
                         until = float(paused_until) if paused_until else time.time() + 900
-                        if rotation:  # the next free account in serving order, before any wait
+                        if rotation:  # the next free account by priority, before any wait
                             a, hold = run_sub.pick_account(run_sub.load_accounts(), cap, [model],
                                                            skip=tried | {active["name"]})
                             if a is not None:
@@ -745,7 +832,14 @@ def main() -> None:
     cfg = load_config()
     pc = run_sub.conn()
     app = app_conn(cfg)
-    ids = [int(x) for x in a.ids.split(",") if x.strip()] if getattr(a, "ids", None) else None
+    ids, from_file = read_ids(getattr(a, "ids", None))
+    if from_file and a.cmd == "solve":  # a tier file: its rows still in the scope (owner 2026-12-04 priority order)
+        status_ = {r["question_id"]: r for r in pc.execute("SELECT * FROM status")}
+        scope = {x["id"] for x in scope_rows(cfg, app, {q for q, r in status_.items() if r["mode"] is not None})}
+        ids = [q for q in ids if q in scope]
+    if from_file and not ids:
+        print(f"{a.ids}: no question of it is in the scope; nothing to do")
+        return
     if a.cmd == "status":
         status(cfg, app, pc)
     elif a.cmd == "queue":
