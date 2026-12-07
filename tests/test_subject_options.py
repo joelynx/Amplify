@@ -83,3 +83,16 @@ def test_matrix_match_column_two_labels_are_the_options() -> None:
 def test_propositions_p_and_q_alone_are_not_options() -> None:
     assert subjects.option_count("Show that (p) implies (q) when p and q are propositions.") is None
     assert subjects.option_count("Prove (p), (q) and (r).") is None
+
+
+def test_lowercase_labels_with_spaces_or_in_two_columns_are_counted() -> None:
+    # 2026-12-08 (Gupta and Joshi): a first label "( a )", and two columns a, c / b, d
+    assert subjects.option_count("is equal to:\n\n( a ) one\n\n(b) two\n\n(c) three\n\n(d) four") == 4
+    assert subjects.option_count("a parabola with:\n\n(a) vertex\n\n(c) directrix\n\n(b) focus\n\n(d) latus rectum") == 4
+
+
+def test_labels_after_a_tex_space_are_counted() -> None:
+    # 2026-12-08 (FIITJEE): options in display math, "\quad(\mathrm{C})"
+    q = ("find the height.\n\\[\n(\\mathrm{A})\\frac{1}{g}\\quad(\\mathrm{C})\\frac{2}{g}\n\\]\n\n"
+         "\\[\n(\\mathrm {B}) \\frac{3}{g}\\quad(\\mathrm {D}) \\frac{4}{g}\n\\]")
+    assert subjects.option_count(q) == 4

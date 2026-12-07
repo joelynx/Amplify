@@ -475,16 +475,22 @@ _PAREN_UPPER = re.compile(r"(?<![A-Za-z0-9])\(\s*([A-H])\s*\)")  # not f(A), P(A
 # (a digit may come right before a label: extraction runs the column together, "(p) -1(q) 0(r) 1(s) 4(t) 5")
 _PAREN_LIST2 = re.compile(r"(?<![A-Za-z])\(\s*([p-w])\s*\)")
 _MATHRM_LABEL = re.compile(r"\\mathrm\s*\{\s*(\(?\s*[A-H]\s*\)?)\s*\}")
+# (a) (b) ... in any order and with spaces inside, "( a )" (2026-12-08, Gupta and Joshi: two columns a, c / b, d, and a
+# first label "( a )"; the in-order run below missed both)
+_PAREN_LOWER = re.compile(r"(?<![A-Za-z0-9])\(\s*([a-h])\s*\)")
+# a LaTeX spacing command right before a label ("\quad(\mathrm{C})", FIITJEE) is a space
+_TEX_SPACE = re.compile(r"\\(?:qquad|quad|enspace|enskip|hspace\*?\{[^}]*\}|[,;:! ])")
 
 
 def _labelled_options(latex: str) -> int | None:
     """The most options one kind of label names (a. b. ..., A. B. ... at a line's start, (A) (B) ... anywhere
     after a non-alphanumeric, or a matrix-match Column II's (p) (q) ...): the letters a, b, c, ... (or p, q, ...)
     present, in any order (two columns print a, c before b, d), at least two; None when no kind has two."""
-    plain = _MATHRM_LABEL.sub(lambda m: m.group(1).replace(" ", ""), latex)
+    plain = _TEX_SPACE.sub(" ", _MATHRM_LABEL.sub(lambda m: m.group(1).replace(" ", ""), latex))
     most = None
     # a Column II counts from four entries on: (p) and (q) alone are propositions or parts, not options
-    for rx, first, least in ((_DOT_LOWER, "a", 2), (_DOT_UPPER, "A", 2), (_PAREN_UPPER, "A", 2), (_PAREN_LIST2, "p", 4)):
+    for rx, first, least in ((_DOT_LOWER, "a", 2), (_DOT_UPPER, "A", 2), (_PAREN_UPPER, "A", 2), (_PAREN_LOWER, "a", 2),
+                             (_PAREN_LIST2, "p", 4)):
         present = {m.group(1) for m in rx.finditer(plain)}
         n = 0
         while chr(ord(first) + n) in present:

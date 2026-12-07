@@ -228,6 +228,30 @@ rotation system. Go ahead with solving and embedding, and wait before classifyin
     import ran on it with no crash. Ladder put back to step 1 (10) at ~21:58 for the next step (the cause was the
     import, not load).
   - amplify.db backups pruned to the newest 3; pipeline.db copies in `pipeline/archive/pipeline_before_*` (~9 GB) kept.
+- **2026-12-07 22:11-23:12 (owner: "Start the embedding ... commit now", "Delete the broken FIITJEE Questions",
+  "import and push", "Export a judge job after with all the things to be rejudged and the new rows").**
+  - Embedding of the 27,058 rows passed by jobs -101158/-101853 started 22:11 (`pipeline/embed_passed_20261207b.log`,
+    about 7 hours). The 14,569 rows job -102524 passed need one more `reembed_solved --apply` after it.
+  - The 21 FIITJEE questions with lost option labels were deleted (archive
+    `pipeline/archive/deleted_fiitjee-broken-labels_20261207-221343.json`). delete_questions.py now finds pipeline.db
+    rows before the write lock and deletes by rowid, and prunes only finished backups (it had counted a re-embed's
+    half-written copy and its -journal, and deleted both pre-import backups).
+  - Commits 6cfe807..70caeb8 (importers, solvers, judge-import lock fixes, chain, docs), merge 12bbee1, pushed.
+  - Job -102524 imported 22:43-23:03 without a crash: 14,569 passed, 190 retry (genuine), 546 human review (book
+    checks of printed solutions, 409 of them Muniz Neto's).
+  - d2b734d: option_count counts a matrix-match Column II ((p)-(t), from four entries, a digit allowed before a
+    label) as the options; 9 of the 10 refused rows now pass (124689's key names 'q' for b: a real error). Pushed.
+  - **Jobs out: 20261207-230723 (8,500) and 20261207-231103 (8,434)**, pushed as 5b030f3: every received row, with
+    the 2,646 held back and job -100434's 727 reset rows. No pushes until they are imported.
+- **2026-12-08 00:50-01:30 (owner: "The judge is done.").**
+  - Jobs -230723 and -231103 imported (01:03-01:29, no solver crash): 7,933 + 7,875 passed, 506 + 445 human review,
+    22 + 73 retry. 80 option-related rows held back with --leave (`pipeline/archive/leave_options_20261207-*.json`;
+    classes in `pipeline/archive/option_retry_classes_20261208.json`): 63 with broken labels (FIITJEE 54, Gupta and
+    Joshi 9), 6 with the options only in an image, 11 with complete labels the judge missed. No jobs out now.
+  - subjects._labelled_options (uncommitted): lowercase (a)-(d) in any order and with spaces inside ("( a )", two
+    columns), and labels after a TeX space ("\quad(\mathrm{C})"). 9 of the 11 now pass; 150150 and 153941 (labels glued
+    to text) stay refused on purpose (P(A) risk). 308 of 195,241 option counts change, all upward.
+  - Still to embed after the running embedding: the passes of jobs -102524, -230723 and -231103 (~30,400 rows).
 - **third's focus (owner 2026-12-06 09:4x-09:5x):** "Use 3rd's 5 hour windows till 100% twice so that its weekly usage
   can be utilized better. Restart the solver if needed." and "Run its weekly till 100% too." Its weekly resets Sun
   21:00 (49% used at 09:50).
