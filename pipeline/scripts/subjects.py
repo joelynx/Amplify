@@ -469,21 +469,27 @@ def unit_latex(u: str) -> str:
 _DOT_LOWER = re.compile(r"(?:^|(?<=\s))([a-h])\.(?=\s)", re.M)
 _DOT_UPPER = re.compile(r"(?m)^[ \t]*([A-H])\.(?=\s)")
 _PAREN_UPPER = re.compile(r"(?<![A-Za-z0-9])\(\s*([A-H])\s*\)")  # not f(A), P(A)
+# A matrix-match question's Column II, (p) (q) (r) (s) (t): its entries are the options a, b, c, ... the key names for
+# each Column I entry (2026-12-07, job 20261207-101853: FIITJEE's Column I (A)-(D) was counted, so every match to (t)
+# was refused).
+# (a digit may come right before a label: extraction runs the column together, "(p) -1(q) 0(r) 1(s) 4(t) 5")
+_PAREN_LIST2 = re.compile(r"(?<![A-Za-z])\(\s*([p-w])\s*\)")
 _MATHRM_LABEL = re.compile(r"\\mathrm\s*\{\s*(\(?\s*[A-H]\s*\)?)\s*\}")
 
 
 def _labelled_options(latex: str) -> int | None:
-    """The most options one kind of label names (a. b. ..., A. B. ... at a line's start, or (A) (B) ... anywhere
-    after a non-alphanumeric): the letters a, b, c, ... present, in any order (two columns print a, c before b,
-    d), at least two; None when no kind has two."""
+    """The most options one kind of label names (a. b. ..., A. B. ... at a line's start, (A) (B) ... anywhere
+    after a non-alphanumeric, or a matrix-match Column II's (p) (q) ...): the letters a, b, c, ... (or p, q, ...)
+    present, in any order (two columns print a, c before b, d), at least two; None when no kind has two."""
     plain = _MATHRM_LABEL.sub(lambda m: m.group(1).replace(" ", ""), latex)
     most = None
-    for rx, first in ((_DOT_LOWER, "a"), (_DOT_UPPER, "A"), (_PAREN_UPPER, "A")):
+    # a Column II counts from four entries on: (p) and (q) alone are propositions or parts, not options
+    for rx, first, least in ((_DOT_LOWER, "a", 2), (_DOT_UPPER, "A", 2), (_PAREN_UPPER, "A", 2), (_PAREN_LIST2, "p", 4)):
         present = {m.group(1) for m in rx.finditer(plain)}
         n = 0
         while chr(ord(first) + n) in present:
             n += 1
-        if n >= 2 and (most is None or n > most):
+        if n >= least and (most is None or n > most):
             most = n
     return most
 

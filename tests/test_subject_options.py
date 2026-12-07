@@ -68,3 +68,18 @@ def test_inline_uppercase_labels_are_counted() -> None:
 def test_function_notation_and_a_lone_label_are_not_options() -> None:
     assert subjects.option_count("Find P(A) and P(B) when A and B are independent.") is None
     assert subjects.option_count("Part a. Find the current.") is None
+
+
+def test_matrix_match_column_two_labels_are_the_options() -> None:
+    # 2026-12-07 (job 20261207-101853): FIITJEE matrix-match, Column I (A)-(D), Column II (p)-(t); the key gives each
+    # Column I entry its matches as a-e for p-t
+    q = ("Match Column I with Column II.\n\\begin{tabular}{llll}\n(A) & first & (p) & 2 \\\\\n(B) & second & (q) & 3 \\\\\n"
+         "(C) & third & (r) & 5 \\\\\n(D) & fourth & (s) & 4 \\\\\n & & (t) & 1 \\\\\n\\end{tabular}")
+    assert subjects.option_count(q) == 5
+    spec, errors = subjects.parse_key("PART A | CHOICE | d, e\nPART B | CHOICE | a\nPART C | CHOICE | b, c\nPART D | CHOICE | e", q)
+    assert not errors
+
+
+def test_propositions_p_and_q_alone_are_not_options() -> None:
+    assert subjects.option_count("Show that (p) implies (q) when p and q are propositions.") is None
+    assert subjects.option_count("Prove (p), (q) and (r).") is None
