@@ -553,23 +553,28 @@ def import_job(a) -> None:
     for rel, text in res["files"].items():
         if rel.split("/", 1)[0] in keep:
             put_file(common.OUTPUTS_DIR / rel, text)
-    with pc:
-        for q in take:
-            r = res["status"][str(q)]
-            sets = [c for c in r if c != "question_id"]
-            pc.execute(f"UPDATE status SET {', '.join(c + '=?' for c in sets)} WHERE question_id=?",
-                       [r[c] for c in sets] + [q])
-        pc.executemany("INSERT INTO events (question_id, stage, detail, created_at) VALUES (?,?,?,?)",
-                       [(e["question_id"], e["stage"], e["detail"], e["created_at"]) for e in res["events"]
-                        if str(e["question_id"]) in keep])
-        for q, r in res["finals"].items():
-            if q in keep:
-                pc.execute(f"INSERT OR REPLACE INTO finals ({','.join(r)}) VALUES ({','.join('?' * len(r))})",
-                           list(r.values()))
-        pc.executemany("INSERT INTO provenance (question_id, field, value, prompt_version, created_at, applied_at) "
-                       "VALUES (?,?,?,?,?,?)",
-                       [(p["question_id"], p["field"], p["value"], p["prompt_version"], p["created_at"], p["applied_at"])
-                        for p in res["provenance"] if str(p["question_id"]) in keep])
+    # 200 questions a transaction: a solver writing pipeline.db meanwhile waits seconds, not the whole import
+    # (2026-12-07 15:05: one transaction for a 10,000-question job held the write lock past the solver's 30 s
+    # timeout, and the running subjects solver crashed)
+    for part in chunks(take, 200):
+        ks = {str(q) for q in part}
+        with pc:
+            for q in part:
+                r = res["status"][str(q)]
+                sets = [c for c in r if c != "question_id"]
+                pc.execute(f"UPDATE status SET {', '.join(c + '=?' for c in sets)} WHERE question_id=?",
+                           [r[c] for c in sets] + [q])
+            pc.executemany("INSERT INTO events (question_id, stage, detail, created_at) VALUES (?,?,?,?)",
+                           [(e["question_id"], e["stage"], e["detail"], e["created_at"]) for e in res["events"]
+                            if str(e["question_id"]) in ks])
+            for q, r in res["finals"].items():
+                if q in ks:
+                    pc.execute(f"INSERT OR REPLACE INTO finals ({','.join(r)}) VALUES ({','.join('?' * len(r))})",
+                               list(r.values()))
+            pc.executemany("INSERT INTO provenance (question_id, field, value, prompt_version, created_at, applied_at) "
+                           "VALUES (?,?,?,?,?,?)",
+                           [(p["question_id"], p["field"], p["value"], p["prompt_version"], p["created_at"], p["applied_at"])
+                            for p in res["provenance"] if str(p["question_id"]) in ks])
     fills = apply_pending(cfg, pc)
     common.write_progress(pc)
     common.log_event(pc, None, "remote_judge", f"imported job {name}: {dict(verdicts)}; fills {fills}")

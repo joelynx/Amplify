@@ -50,10 +50,16 @@ def _more_hints_row(pc, hints_row):
     ).fetchone()
 
 
-def _apply_more_hints(app, pc, hints_row, *, has_column: bool) -> None:
+_LOOK_UP = object()
+
+
+def _apply_more_hints(app, pc, hints_row, *, has_column: bool, more=_LOOK_UP) -> None:
     """Write hint tiers 2-3 together with the tier-1 fill just written (NULL for a one-tier hint,
-    which clears the tiers of an older pipeline hint)."""
-    more = _more_hints_row(pc, hints_row)
+    which clears the tiers of an older pipeline hint). `more`: the more_hints row, looked up before the
+    caller's first write (the lookup scans provenance; inside the write transaction it held pipeline.db's
+    lock past a running solver's 30 s timeout, 2026-12-07 21:23)."""
+    if more is _LOOK_UP:
+        more = _more_hints_row(pc, hints_row)
     if more is None:
         return
     if not has_column:  # an app database without migration 012; the value stays in provenance
@@ -95,14 +101,16 @@ def apply_pending(cfg: dict, pc, *, force: bool = False, dry_run: bool = False) 
         if not empty:
             skipped += 1
             if not dry_run:
+                more = _more_hints_row(pc, row) if field == "hints" else None  # before the write: it scans provenance
                 pc.execute("UPDATE provenance SET applied_at=? WHERE id=?", (f"skipped:not-empty:{now_iso()}", row["id"]))
-                more = _more_hints_row(pc, row) if field == "hints" else None
                 if more is not None:  # the hint kept also keeps its own tiers
                     pc.execute("UPDATE provenance SET applied_at=? WHERE id=?", (f"skipped:not-empty:{now_iso()}", more["id"]))
+                pc.commit()  # never hold the write lock across the next fields' reads
             continue
         if dry_run:
             applied += 1
             continue
+        more = _more_hints_row(pc, row) if col == "hints" else None  # before the first write: it scans provenance
         if field == "answer_replace":
             now = now_iso()
             pc.executemany("INSERT INTO provenance (question_id, field, value, prompt_version, created_at, applied_at) "
@@ -112,7 +120,7 @@ def apply_pending(cfg: dict, pc, *, force: bool = False, dry_run: bool = False) 
         app.execute(f"UPDATE questions SET {col}=? WHERE question_id=?", (row["value"], row["question_id"]))
         pc.execute("UPDATE provenance SET applied_at=? WHERE id=?", (now_iso(), row["id"]))
         if col == "hints":
-            _apply_more_hints(app, pc, row, has_column=has_more)
+            _apply_more_hints(app, pc, row, has_column=has_more, more=more)
         if col in ("answer", "hints"):
             flag = "answer_filled" if col == "answer" else "hint_filled"
             pc.execute(f"UPDATE finals SET {flag}=1 WHERE question_id=?", (row["question_id"],))
