@@ -462,12 +462,40 @@ def unit_latex(u: str) -> str:
     return r"\mathrm{" + s + "}"
 
 
+# Labels the runs below miss (2026-12-07, job 20261207-100434: 731 right CHOICE keys refused, and about 3,600 more
+# in the next jobs): a. b. c. d. (Malvino's and Moran's self-tests, inline, one a line or in two columns
+# "a. x  c. y / b. z  d. w"), A. B. at a line's start, (A) (B) inside a line (FIITJEE: "... is (A)1 (B)2 (C)3 (D)4",
+# often two a line), and labels inside math ((\mathrm{A}), \mathrm{(B)}, (\mathrm {C})).
+_DOT_LOWER = re.compile(r"(?:^|(?<=\s))([a-h])\.(?=\s)", re.M)
+_DOT_UPPER = re.compile(r"(?m)^[ \t]*([A-H])\.(?=\s)")
+_PAREN_UPPER = re.compile(r"(?<![A-Za-z0-9])\(\s*([A-H])\s*\)")  # not f(A), P(A)
+_MATHRM_LABEL = re.compile(r"\\mathrm\s*\{\s*(\(?\s*[A-H]\s*\)?)\s*\}")
+
+
+def _labelled_options(latex: str) -> int | None:
+    """The most options one kind of label names (a. b. ..., A. B. ... at a line's start, or (A) (B) ... anywhere
+    after a non-alphanumeric): the letters a, b, c, ... present, in any order (two columns print a, c before b,
+    d), at least two; None when no kind has two."""
+    plain = _MATHRM_LABEL.sub(lambda m: m.group(1).replace(" ", ""), latex)
+    most = None
+    for rx, first in ((_DOT_LOWER, "a"), (_DOT_UPPER, "A"), (_PAREN_UPPER, "A")):
+        present = {m.group(1) for m in rx.finditer(plain)}
+        n = 0
+        while chr(ord(first) + n) in present:
+            n += 1
+        if n >= 2 and (most is None or n > most):
+            most = n
+    return most
+
+
 def option_count(latex: str) -> int | None:
     """How many options a multiple-choice question prints: the \\items of its first enumerate,
     else (a), (b), ... labels, else (A), (B), ... labels that start a line (JEE and UGPhysics; MMLU-Pro and
     SuperGPQA print up to ten or more, (A) to (J) and on: 2026-11-24, job 20261124-023422 refused 752 keys
     whose option was past (H)). Labels count only in order, so statements (I), (II) are not options. With
-    both kinds, the run that ends last is the options: a stem's parts (a), (b), (c) come before them."""
+    both kinds, the run that ends last is the options: a stem's parts (a), (b), (c) come before them.
+    The labels those runs miss (_labelled_options) count too, and the larger count wins: a key the runs
+    accept is never refused for them."""
     m = re.search(r"\\begin\{enumerate\}(.*?)\\end\{enumerate\}", latex, flags=re.S)
     if m:
         n = len(re.findall(r"\\item\b", m.group(1)))
@@ -481,7 +509,9 @@ def option_count(latex: str) -> int | None:
                 seq, end = seq + 1, lab.end()
         if seq and (best is None or end > best[0]):
             best = (end, seq)
-    return best[1] if best else None
+    found = best[1] if best else None
+    more = _labelled_options(latex)
+    return found if more is None else max(found or 0, more)
 
 
 def parse_key(key_text: str, question_latex: str) -> tuple[dict | None, list[str]]:

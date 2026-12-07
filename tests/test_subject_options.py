@@ -39,3 +39,32 @@ def test_the_options_after_a_stems_lettered_parts_are_counted() -> None:
     # lowercase options after uppercase labels in the stem (JEE matching lists): the options are the lowercase run
     match = "(A) first\n(B) second\nMatch each with:\n\n(a) p\n\n(b) q\n\n(c) r\n\n(d) s"
     assert subjects.option_count(match) == 4
+
+
+def test_dot_labels_are_counted() -> None:
+    # 2026-12-07 (job 20261207-100434): Malvino's self-tests print a. b. c. d., inline, one a line or in two columns
+    inline = r"\textbf{An ideal voltage source has} a. Zero internal resistance b. Infinite internal resistance " \
+             r"c. A load-dependent voltage d. A load-dependent current"
+    assert subjects.option_count(inline) == 4
+    lines = "Which of the following devices revolutionized the computer industry?\na. JFET\nb. D-MOSFET\nc. E-MOSFET\nd. Power FET"
+    assert subjects.option_count(lines) == 4
+    columns = "The voltage gain of a D-MOSFET amplifier is dependent on\na. \\(R_{D}\\) c. \\(g_{m}\\)\nb. \\(R_{L}\\) d. All of the above"
+    assert subjects.option_count(columns) == 4
+    spec, errors = subjects.parse_key("PART - | CHOICE | d", columns)
+    assert not errors and spec["parts"][0]["options"] == 4
+
+
+def test_inline_uppercase_labels_are_counted() -> None:
+    # FIITJEE prints its options inside a line, often two a line, and sometimes inside math
+    assert subjects.option_count("the number of such lines is (A)1 (B)2 (C)3 (D)4") == 4
+    two = "If all four angles are right angles, then\n(A) they cannot be coplanar (B) they are coplanar\n" \
+          "(C) they may be coplanar (D) no such points exist"
+    assert subjects.option_count(two) == 4
+    assert subjects.option_count("The number of solutions is\n\\(\\mathrm{(A)}0\\) (B)2\n(C)4 (D)3") == 4
+    assert subjects.option_count("the ratio is\n\\((\\mathrm{A}) \\frac{7}{3}\\)\n(B) \\(\\frac{5}{4}\\)\n"
+                                 "(C) \\(\\frac{19}{13}\\)\n(D) \\(\\frac{15}{19}\\)") == 4
+
+
+def test_function_notation_and_a_lone_label_are_not_options() -> None:
+    assert subjects.option_count("Find P(A) and P(B) when A and B are independent.") is None
+    assert subjects.option_count("Part a. Find the current.") is None
