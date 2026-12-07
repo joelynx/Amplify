@@ -1,0 +1,563 @@
+{
+ "note": "Owner 2026-12-04: 'The priority order is Engineering and ML, Griffiths Books, Analysis and calculus books, linear algebra and differential equations, Discrete matheatics, Probability, FIITJEE Maths, Indian Olympiads, Maths competitions except IMO and kukush, Methods of nonstandard problems, and then every other book and source in ease of solving speed.' Units within a tier cheapest first; tokens_per_question is the expected output of all calls per question from the bank's solve history (the session's ease_xtra.py). Used by app/tools/import_extraction.py --order (insert order, so question ids follow it) and the tier files of pipeline/xtra_tiers/.",
+ "units": [
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Malvino, Bates and Hoppe's Electronic Principles",
+   "rows": 1968,
+   "tokens_per_question": 4343
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Rashid's Power Electronics: Devices, Circuits, and Applications",
+   "rows": 758,
+   "tokens_per_question": 4475
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Mano's Digital Design",
+   "rows": 231,
+   "tokens_per_question": 4480
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Smith and Dorf's Circuits, Devices and Systems: A First Course in Electrical Engineering",
+   "rows": 1612,
+   "tokens_per_question": 4743
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Hughes's Electrical & Electronic Technology",
+   "rows": 760,
+   "tokens_per_question": 4755
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Holman's Heat Transfer",
+   "rows": 1063,
+   "tokens_per_question": 4798
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Bishop's Pattern Recognition and Machine Learning",
+   "rows": 337,
+   "tokens_per_question": 4845
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Çengel, Boles and Kanoğlu's Thermodynamics: An Engineering Approach",
+   "rows": 2684,
+   "tokens_per_question": 4852
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Moran et al.'s Fundamentals of Engineering Thermodynamics",
+   "rows": 2376,
+   "tokens_per_question": 4955
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Neamen's Electronic Circuit Analysis and Design",
+   "rows": 1657,
+   "tokens_per_question": 4960
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Batarseh's Power Electronic Circuits",
+   "rows": 322,
+   "tokens_per_question": 5044
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Mohan, Undeland and Robbins' Power Electronics: Converters, Applications, and Design",
+   "rows": 172,
+   "tokens_per_question": 5059
+  },
+  {
+   "tier": "01 Engineering and ML",
+   "source": "Crandall et al.'s An Introduction to the Mechanics of Solids",
+   "rows": 431,
+   "tokens_per_question": 5206
+  },
+  {
+   "tier": "02 Griffiths books",
+   "source": "Griffiths's Introduction to Elementary Particles",
+   "rows": 232,
+   "tokens_per_question": 5014
+  },
+  {
+   "tier": "02 Griffiths books",
+   "source": "Griffiths's Introduction to Electrodynamics",
+   "rows": 520,
+   "tokens_per_question": 5217
+  },
+  {
+   "tier": "02 Griffiths books",
+   "source": "Griffiths's Introduction to Quantum Mechanics",
+   "rows": 319,
+   "tokens_per_question": 5488
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Aksoy and Khamsi's A Problem Book in Real Analysis",
+   "rows": 321,
+   "tokens_per_question": 1787
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Toni, Lamberti and Drago's 100+1 Problems in Advanced Calculus",
+   "rows": 98,
+   "tokens_per_question": 2469
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Ross's Elementary Analysis: The Theory of Calculus",
+   "rows": 367,
+   "tokens_per_question": 2682
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Radożycki's Solving Problems in Mathematical Analysis",
+   "rows": 374,
+   "tokens_per_question": 2817
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Bluman's Problem Book for First Year Calculus",
+   "rows": 935,
+   "tokens_per_question": 2921
+  },
+  {
+   "tier": "03 Analysis and calculus books",
+   "source": "Bartle and Sherbert's Introduction to Real Analysis",
+   "rows": 772,
+   "tokens_per_question": 3037
+  },
+  {
+   "tier": "04 Linear algebra and differential equations",
+   "source": "Phillips's Differential Equations",
+   "rows": 181,
+   "tokens_per_question": 2799
+  },
+  {
+   "tier": "04 Linear algebra and differential equations",
+   "source": "Axler's Linear Algebra Done Right",
+   "rows": 723,
+   "tokens_per_question": 3019
+  },
+  {
+   "tier": "04 Linear algebra and differential equations",
+   "source": "Strang's Differential Equations and Linear Algebra",
+   "rows": 1026,
+   "tokens_per_question": 3309
+  },
+  {
+   "tier": "04 Linear algebra and differential equations",
+   "source": "Agarwal, Hodis and O'Regan's 500 Examples and Problems of Applied Differential Equations",
+   "rows": 345,
+   "tokens_per_question": 4107
+  },
+  {
+   "tier": "04 Linear algebra and differential equations",
+   "source": "Sochacki and Tongen's Applying Power Series to Differential Equations",
+   "rows": 51,
+   "tokens_per_question": 4494
+  },
+  {
+   "tier": "05 Discrete mathematics",
+   "source": "Johnsonbaugh's Discrete Mathematics",
+   "rows": 3900,
+   "tokens_per_question": 2825
+  },
+  {
+   "tier": "05 Discrete mathematics",
+   "source": "Rosen's Discrete Mathematics and Its Applications",
+   "rows": 3803,
+   "tokens_per_question": 3034
+  },
+  {
+   "tier": "05 Discrete mathematics",
+   "source": "Liben-Nowell's Connecting Discrete Mathematics and Computer Science",
+   "rows": 1586,
+   "tokens_per_question": 3104
+  },
+  {
+   "tier": "05 Discrete mathematics",
+   "source": "Lehman, Leighton and Meyer's Mathematics for Computer Science",
+   "rows": 798,
+   "tokens_per_question": 4306
+  },
+  {
+   "tier": "06 Probability",
+   "source": "Capinski and Zastawniak's Probability Through Problems",
+   "rows": 412,
+   "tokens_per_question": 2099
+  },
+  {
+   "tier": "06 Probability",
+   "source": "Gusak et al.'s Theory of Stochastic Processes: With Applications to Financial Mathematics and Risk Theory",
+   "rows": 761,
+   "tokens_per_question": 3100
+  },
+  {
+   "tier": "06 Probability",
+   "source": "Shiryaev's Problems in Probability",
+   "rows": 1225,
+   "tokens_per_question": 3752
+  },
+  {
+   "tier": "07 FIITJEE Maths",
+   "source": "FIITJEE All India Test Series",
+   "subject_hint": "JEE Mathematics",
+   "rows": 6779,
+   "tokens_per_question": 3338
+  },
+  {
+   "tier": "08 Indian Olympiads",
+   "source": "Indian National Mathematical Olympiad",
+   "rows": 130,
+   "tokens_per_question": 3242
+  },
+  {
+   "tier": "08 Indian Olympiads",
+   "source": "Indian Regional Mathematical Olympiad",
+   "rows": 226,
+   "tokens_per_question": 3290
+  },
+  {
+   "tier": "08 Indian Olympiads",
+   "source": "Indian Pre-Regional Mathematical Olympiad",
+   "rows": 170,
+   "tokens_per_question": 5414
+  },
+  {
+   "tier": "08 Indian Olympiads",
+   "source": "Indian Olympiad Qualifier in Mathematics",
+   "rows": 127,
+   "tokens_per_question": 6090
+  },
+  {
+   "tier": "09 Maths competitions except IMO and Kukush",
+   "source": "Carnegie Mellon Informatics and Mathematics Competition",
+   "rows": 30,
+   "tokens_per_question": 4046
+  },
+  {
+   "tier": "09 Maths competitions except IMO and Kukush",
+   "source": "University of New South Wales Mathematics Society Integration Bee",
+   "rows": 90,
+   "tokens_per_question": 4062
+  },
+  {
+   "tier": "09 Maths competitions except IMO and Kukush",
+   "source": "MIT Integration Bee",
+   "rows": 515,
+   "tokens_per_question": 4077
+  },
+  {
+   "tier": "09 Maths competitions except IMO and Kukush",
+   "source": "Rice Math Tournament",
+   "rows": 743,
+   "tokens_per_question": 5759
+  },
+  {
+   "tier": "09 Maths competitions except IMO and Kukush",
+   "source": "Mandelbrot Competition",
+   "rows": 540,
+   "tokens_per_question": 6211
+  },
+  {
+   "tier": "10 Methods of nonstandard problems",
+   "source": "Grigorieva's Methods of Solving Nonstandard Problems",
+   "rows": 365,
+   "tokens_per_question": 4154
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Muniz Neto's An Excursion through Elementary Mathematics, Volume II: Euclidean Geometry",
+   "rows": 680,
+   "tokens_per_question": 1605
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Muniz Neto's An Excursion through Elementary Mathematics, Volume I: Real Numbers and Functions",
+   "rows": 900,
+   "tokens_per_question": 1721
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Vălean's (Almost) Impossible Integrals, Sums, and Series",
+   "rows": 120,
+   "tokens_per_question": 2156
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Rădulescu, Rădulescu and Andreescu's Problems in Real Analysis: Advanced Calculus on the Real Axis",
+   "rows": 715,
+   "tokens_per_question": 2197
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Vălean's More (Almost) Impossible Integrals, Sums, and Series",
+   "rows": 120,
+   "tokens_per_question": 2390
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Andreescu, Andrica and Cucurezeanu's An Introduction to Diophantine Equations: A Problem-Based Approach",
+   "rows": 231,
+   "tokens_per_question": 2761
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Komech & Komech's Principles of Partial Differential Equations",
+   "rows": 108,
+   "tokens_per_question": 2867
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Wilf's generatingfunctionology",
+   "rows": 105,
+   "tokens_per_question": 2867
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Borodzik et al.'s Problems on Partial Differential Equations",
+   "rows": 382,
+   "tokens_per_question": 2944
+  },
+  {
+   "tier": "11 The rest, under 3,000 tokens a question",
+   "source": "Diestel's Graph Theory",
+   "rows": 427,
+   "tokens_per_question": 2985
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Andrica and Bagdasar's Recurrent Sequences: Key Results, Applications, and Problems",
+   "rows": 166,
+   "tokens_per_question": 3004
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Thomas' Calculus: Early Transcendentals",
+   "rows": 9661,
+   "tokens_per_question": 3096
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "IISER Aptitude Test",
+   "subject_hint": "Mathematics",
+   "rows": 105,
+   "tokens_per_question": 3150
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "V. Gupta and P. Joshi's Advanced Problems in Mathematics for JEE (Main & Advanced)",
+   "rows": 2357,
+   "tokens_per_question": 3179
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Andreescu, Andrica and Feng's 104 Number Theory Problems",
+   "rows": 167,
+   "tokens_per_question": 3435
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Sedrakyan's Algebraic Inequalities",
+   "rows": 812,
+   "tokens_per_question": 3606
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Brayman and Kukush's Undergraduate Mathematics Competitions (1995-2016)",
+   "rows": 283,
+   "tokens_per_question": 3606
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Georgiev's An Excursion Through Partial Differential Equations",
+   "rows": 162,
+   "tokens_per_question": 3648
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "FIITJEE All India Test Series",
+   "subject_hint": "JEE Physics",
+   "rows": 6915,
+   "tokens_per_question": 3794
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "H.C. Verma's Concepts of Physics",
+   "rows": 4268,
+   "tokens_per_question": 3895
+  },
+  {
+   "tier": "12 The rest, 3,000-4,000",
+   "source": "Stanley's Enumerative Combinatorics, Volume 1",
+   "rows": 488,
+   "tokens_per_question": 3972
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Flajolet and Sedgewick's Analytic Combinatorics",
+   "rows": 66,
+   "tokens_per_question": 4153
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Cambridge Tripos",
+   "rows": 5469,
+   "tokens_per_question": 4575
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Joint Entrance Examination Main",
+   "subject_hint": "JEE Mathematics",
+   "rows": 2788,
+   "tokens_per_question": 4617
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Irodov's Problems in General Physics",
+   "rows": 1877,
+   "tokens_per_question": 4720
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Savchenko's Problems in Physics",
+   "rows": 1947,
+   "tokens_per_question": 4742
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "International Mathematical Olympiad",
+   "rows": 1825,
+   "tokens_per_question": 4753
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Serway and Beichner's Physics for Scientists and Engineers",
+   "rows": 3483,
+   "tokens_per_question": 4798
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Joint Entrance Examination Main",
+   "subject_hint": "JEE Chemistry",
+   "rows": 2751,
+   "tokens_per_question": 4891
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Joint Entrance Examination Main",
+   "subject_hint": "JEE Physics",
+   "rows": 2766,
+   "tokens_per_question": 4915
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "Saurabh A.'s Physics Olympiad with Solved Papers 2016-2019 NSEP & INPhO",
+   "rows": 922,
+   "tokens_per_question": 4948
+  },
+  {
+   "tier": "13 The rest, 4,000-5,000",
+   "source": "FIITJEE All India Test Series",
+   "subject_hint": "JEE Chemistry",
+   "rows": 6922,
+   "tokens_per_question": 4974
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Krotov's Aptitude Test Problems in Physics",
+   "rows": 241,
+   "tokens_per_question": 5096
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Joint Entrance Examination Advanced",
+   "subject_hint": "JEE Mathematics",
+   "rows": 420,
+   "tokens_per_question": 5152
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "IISER Aptitude Test",
+   "subject_hint": "Chemistry",
+   "rows": 105,
+   "tokens_per_question": 5181
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "IISER Aptitude Test",
+   "subject_hint": "Physics",
+   "rows": 105,
+   "tokens_per_question": 5260
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Joint Entrance Examination Advanced",
+   "subject_hint": "JEE Chemistry",
+   "rows": 471,
+   "tokens_per_question": 5273
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Lim's Problems and Solutions on Mechanics",
+   "rows": 410,
+   "tokens_per_question": 5367
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Bulgaria Team Selection Test for the International Physics Olympiad",
+   "rows": 130,
+   "tokens_per_question": 5401
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Cahn, Mahan and Nadgorny's A Guide to Physics Problems, Part 2: Thermodynamics, Statistical Physics, and Quantum Mechanics",
+   "rows": 181,
+   "tokens_per_question": 5423
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "A. Tiwari and S. Singh's Pathfinder for Olympiad and JEE Advanced Physics",
+   "rows": 1290,
+   "tokens_per_question": 5517
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Boston Area Undergraduate Physics Competition",
+   "rows": 53,
+   "tokens_per_question": 5576
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Joint Entrance Examination Advanced",
+   "subject_hint": "JEE Physics",
+   "rows": 458,
+   "tokens_per_question": 5794
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Dempsey's Undergraduate Physics in a Hurry",
+   "rows": 132,
+   "tokens_per_question": 6080
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Hujter, Lenger and Szűcs' Mathematical Explorations for Young Minds",
+   "rows": 84,
+   "tokens_per_question": 6539
+  },
+  {
+   "tier": "14 The rest, over 5,000",
+   "source": "Nan and Zhang's Theory and Problems for Chemistry Olympiad: Challenging Concepts in Chemistry",
+   "rows": 66,
+   "tokens_per_question": 7452
+  }
+ ]
+}

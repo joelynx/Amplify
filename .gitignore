@@ -67,3 +67,4 @@ pipeline/jobs/*/*.tmp
 pipeline/jobs/_check/
 .env.local
 .env
+pipeline/workers_ladder.json
