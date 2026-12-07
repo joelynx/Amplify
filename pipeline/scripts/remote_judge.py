@@ -342,7 +342,39 @@ def build_scratch(job: dict, work: Path, cfg: dict) -> None:
         put_file(common.OUTPUTS_DIR / rel, text)
 
 
-def collect(job: dict, work: Path) -> dict:
+def snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    """Size and modification time of every file under root, by path relative to it.
+    os.scandir has them from the directory listing, without opening each file."""
+    out: dict[str, tuple[int, int]] = {}
+    stack = [(str(root), "")] if root.is_dir() else []
+    while stack:
+        d, prefix = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                if e.is_dir():
+                    stack.append((e.path, f"{prefix}{e.name}/"))
+                elif e.is_file():
+                    st = e.stat()
+                    out[prefix + e.name] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+def changed_files(root: Path, sent: dict[str, str], before: dict[str, tuple[int, int]]) -> dict[str, str]:
+    """Every file under root (but PDFs) whose text is not what the job sent. A sent file
+    with the size and modification time it had after build_scratch was not written since,
+    so it is not read again; the rest are read on a thread pool (one at a time, ~100k
+    files took the best part of an hour on Windows)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    todo = sorted((rel for rel, st in snapshot(root).items()
+                   if Path(rel).suffix != ".pdf" and not (rel in sent and before.get(rel) == st)),
+                  key=lambda rel: root / rel)
+    with ThreadPoolExecutor(32) as pool:
+        texts = pool.map(lambda rel: file_text(root / rel), todo)
+        return {rel: text for rel, text in zip(todo, texts) if sent.get(rel) != text}
+
+
+def collect(job: dict, work: Path, before: dict[str, tuple[int, int]]) -> dict:
     import common
 
     pc = sqlite3.connect(common.PIPELINE_DB)
@@ -351,11 +383,7 @@ def collect(job: dict, work: Path) -> dict:
     sent_prov = {r["id"] for r in job["provenance"]}
     finals_before = {str(r["question_id"]): r for r in job["finals"]}
     finals = {str(r["question_id"]): r for r in by_ids(pc, "SELECT * FROM finals WHERE question_id IN ({})", ids)}
-    files = {}
-    for p in sorted(common.OUTPUTS_DIR.rglob("*")):
-        rel = p.relative_to(common.OUTPUTS_DIR).as_posix()
-        if p.is_file() and p.suffix != ".pdf" and job["files"].get(rel) != (text := file_text(p)):
-            files[rel] = text
+    files = changed_files(common.OUTPUTS_DIR, job["files"], before)
     out = {
         "status": {str(r["question_id"]): r for r in by_ids(pc, "SELECT * FROM status WHERE question_id IN ({})", ids)},
         "events": rows(pc, "SELECT question_id, stage, detail, created_at FROM events ORDER BY id"),
@@ -390,6 +418,7 @@ def run_job(a) -> None:
     if not (env["xelatex"] and env["node"] and env["frontend_modules"]):
         raise SystemExit(f"missing tools (run pipeline/remote/setup.ps1): {env}")
     build_scratch(job, work, cfg)
+    before = snapshot(common.OUTPUTS_DIR)
     warm_up(cfg, work)
     workers = a.workers or os.cpu_count() or 4
     print(json.dumps({"job": name, "kind": job["kind"], "questions": len(job["ids"]), "workers": workers, **env}), flush=True)
@@ -429,7 +458,7 @@ def run_job(a) -> None:
     summary = +summary
     res = {"format": 1, "job": name, "finished_at": common.now_iso(), "seconds": int(time.time() - t0), "workers": workers,
            "summary": dict(summary), "passes": passes, "crashes": crashes, "env": env, "code": job["code"]["sha256"],
-           **collect(job, work)}
+           **collect(job, work, before)}
     seal(res, d / "results.enc", name, "results")
     print(json.dumps({"job": name, "seconds": res["seconds"], "judged": dict(summary), "files": len(res["files"]),
                       "events": len(res["events"])}), flush=True)
