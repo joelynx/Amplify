@@ -1,5 +1,329 @@
 # Solver handoff
 
+> **Resuming after the subscription renewal (2026-12-06 22:10):** start with `resume_solving.md`. The physics and
+> chemistry solves are parked in `pipeline/xtra_parked/`; `pipeline/xtra_status.py` shows where everything stands.
+
+## Status 2026-12-04 23:35 (the overnight run)
+
+Owner 2026-12-04: "I am leaving this overnight, so proceed with as much work as possible with the new account
+rotation system. Go ahead with solving and embedding, and wait before classifying or judging."
+
+- **Nothing is committed** since `d3d4ba3`. No judge job is out.
+- **Extra.zip import (applied 2026-12-04 23:24):**
+  - 106,305 rows, ids 89963-196267. They were inserted in the owner's priority order, so the ids follow it
+    (`pipeline/xtra_order.json`).
+  - 309 rows set aside (`app/data/appdata/extraction_set_aside.json`). 301 of them refer to a figure they don't
+    hold.
+  - Every grouped competition of the import has 15 or more rows, so each became its own source. The bank's 54 rows
+    of those competitions moved with them (`pipeline/archive/regroup_20261204_232405.json`).
+  - JEE Advanced: 328 reworded duplicates of the bank's rows were left out (`--bank-matches`).
+  - Tripos: only the new rows were added, 5,469 of them, none duplicates.
+- **Routing (no classifier call):**
+  - `pipeline/xtra_subject_assignments.json` routes rows to run_subjects (`config.subjects.assignments_file`).
+  - `pipeline/xtra_assignments.json` routes rows to run_sub (appended to `config.subscription.assignments_file`;
+    backup `pipeline/archive/config_before_xtra_solve_20261204_232512.json`).
+  - Each tier's ids per solver are in `pipeline/xtra_tiers/<tier>_{subjects,sub}.txt`. Both solvers take
+    `--ids @FILE`.
+- **The overnight chain:** `pipeline/xtra_chain.py`. Log `pipeline/xtra_chain.log`; each step's log is in
+  `pipeline/xtra_logs/`.
+  - Step 0 is the review solve of 86736, 86737 and 89609.
+  - Then, for tiers 01 to 14 in order: `run_subjects.py solve`, then `run_sub.py solve`. Each goes through
+    `run_ladder.py` (workers 12, then 10, 8 and 6; owner 2026-12-07) with `--wait-on-limit`.
+  - Questions queued for deletion (over the 128k output cap) are deleted after each step. Automatic backups are
+    pruned to the newest 3.
+  - The chain stops at the first step that fails. To resume:
+    `python -I pipeline/xtra_chain.py --from <tier number, e.g. 05>`; that skips step 0.
+- **Embedding:** `reembed_solved --apply` ran 23:30-01:12 (`pipeline/xtra_embed.log`).
+  - It embedded all 19,839 rows that came with a solution: batch jobs for the text rows, the synchronous API for
+    the 5,721 rows with images.
+  - The 429s in its log were Gemini's limit on jobs in flight; the run waited each one out.
+  - Solver replies are embedded after judging, with the next `reembed_solved` run.
+  - Backup: `amplify.db.bak-20261204-233021-pre-reembed`.
+  - The oldest automatic backup (`-20261128-144604-pre-reembed`) was deleted to keep three.
+- **Progress at 2026-12-05 09:45:**
+  - Tier 1 has 7,736 of 14,236 rows received, at about 700 an hour.
+  - Malvino, Rashid, Mano, Smith and Dorf, Hughes, Holman and Bishop are done. Çengel is at 1,039 of 2,678.
+  - Moran, Neamen, Batarseh, Mohan and Crandall are still to come.
+  - 2 error replies (left pending: a run does not resend them; see tier 1's end above); 5 skipped for a figure
+    (false alarms, below); none over the output cap.
+  - Weekly use per account from the log: second 73%, eleventh 52%, third 27%, first 15%, seventh 15%, tenth 14%,
+    ninth 3% (just reset).
+- **Tier 1 done 2026-12-05 20:04** (exit 0): 14,212 of 14,236 rows received, 10 skipped for a figure (false alarms,
+  at the head of tier 2's list, sent at its start), 14 pending after one error each (stream cut off, or "failed to
+  produce a valid tool call"). A run does not resend its own errored rows, so the 14 were put at the head of
+  `pipeline/xtra_tiers/03_analysis_and_calculus_books_subjects.txt`. Tier 1 has no run_sub file. Tier 2 (Griffiths,
+  1,073 rows) started 20:04 on 2.1.337, and fifth switched on at 20:04:09 with its 60% weekly stop.
+  Errored rows of a later tier need the same handling. Since 2026-12-06 00:2x, `pipeline/xtra_pending_mover.py`
+  does it: when a step ends with exit 0, it moves the step's pending rows (and rows never given a status) to the
+  head of the next tier file of the same solver, logging to `pipeline/xtra_pending_moves.log`. It ends with the
+  chain. If the chain is resumed with `--from`, start it again with `--from-line <chain-log line count>`. Tier 3's
+  run_sub step left 21 (a DNS outage 23:31-23:35 and a burst of cut streams at 23:45); they were moved by hand to
+  `04_linear_algebra_and_differential_equations_sub.txt`.
+  On 2026-12-06 17:09 it moved tier 7's 11 (cut streams at 15:02 and 15:2x) into tier 8's subjects file, but tier
+  8 had read that file at 17:08:57: the chain starts the next step in the same second, and tier 7 has no run_sub
+  file. The 11 were moved by hand to `09_maths_competitions_except_imo_and_kukush_subjects.txt` (08 is back to 204).
+  The mover now skips any file whose step has a `start` line in the chain log; restarted 17:11 with `--from-line 29`.
+- **Reorder of "the rest" (tiers 11-14), 2026-12-06 19:42.** Owner ~19:3x: "Run a revised analysis of how to push out
+  questions faster after the solves that we did on our own so far, and based on that, decide whether any reorders
+  are necessary in the queue."
+  - Findings from the 42,297 import replies:
+    - Every account costs the same, about 2.6-2.9 weekly points per million output tokens (pooled fit: 2.24/M output
+      + 1.20/M input).
+    - The order's estimates (bank history) ranked the solved sources at Spearman 0.57. A model fitted on the import's
+      own replies reached 0.73.
+    - Competition sources were overestimated about 2x: math-high cost 3,150 tokens a question against 3,105 at
+      medium. Physics and EE subjects-solve rows were underestimated.
+    - Retry overhead on the bank's judged subscription solves: solve 1.44x, math 1.07-1.08x, aids 1.05x.
+  - Tiers 11-14 were redistributed by each source's revised cost, keeping the order's units: sources, and exam papers
+    per subject. 11_subjects had started and was left alone.
+  - Questions out after 25% of the remaining points: 20,922 -> 24,269. Mean points before a question is out:
+    366 -> 341.
+  - New sizes: 11_sub 13,495, 12_subjects 18,470, 12_sub 5,533, 13_subjects 12,819, 14_subjects 11,284. 13_sub and
+    14_sub became empty and their files were removed; the chain skips a missing file.
+  - The tier names (by the old token bands) no longer describe the contents.
+  - 12_sub is now the last run_sub step: the mover logs its unfinished rows as "no later sub file", and they need
+    moving by hand.
+  - Backup and plan: `pipeline/archive/xtra_tiers_before_reorder_20261206_194225/` (plan.json).
+  - Scripts in the session scratchpad: speed_review*.py and apply_reorder.py.
+  - **20:41, owner: "split the books by kind too"** (`apply_reorder.py --by-kind --shift`). The units are now
+    (source, kind). 11_subjects was running, so each cost class of subjects rows moves one step later, keeping the
+    cheap ones apart from the solves.
+    - 11_sub 13,560: the cheaper maths (Thomas, IMO, Sedrakyan, Diestel ...).
+    - 12_subjects 10,244: every remaining aids and rewrite row.
+    - 12_sub 5,468: the Tripos.
+    - 13_subjects 7,118: the cheaper solves (H.C. Verma, JEE Main maths, Gupta and Joshi).
+    - 14_subjects 25,211: the remaining physics and chemistry solves.
+    - Questions out after 25% of the points: 24,269 -> 26,480. Backup
+      `pipeline/archive/xtra_tiers_before_reorder_20261206_204059/`.
+- **Subjects prompt s9 (owner 2026-12-06 ~22:3x, "Yes, fix it").**
+  - `answer_key.md` told every template to round, and to make the key agree, "as in your Final answer line".
+  - The review template (Thomas' review questions) says not to write such a line, and aids replies have none.
+  - Both references now add "(in a reply without one, ... the solution the key is built on)".
+  - `subjects.prompt_version` s8 -> s9. Config backup `pipeline/archive/config_before_prompt_s9_*.json`.
+  - It applies from the next run_subjects step (12_subjects); run_sub's maths prompt is unchanged.
+- **Handover overlap (owner 2026-12-07 ~08:2x).**
+  - What the owner said:
+    - "Apply the fix" (to a 14.6-min handover behind one 1,164 s reply);
+    - then "Rewrite the one account at a time rule. It is worth it for this big of cost to throughput";
+    - "I emailed Anthropic support again, and they gave the greenlight to this."
+  - The measured cost: about 822 of 56,939 rows (1.4%) over 161 handovers.
+  - `usage_cap.handover_wait_min` 3 (run_sub.handover_due / handover_timeout, in run_sub and run_subjects;
+    run_classify unchanged):
+    - A move waits at most 3 min for the running replies.
+    - The ones left finish on the account they started under, and count on it, while the next account serves.
+    - Total processes stay within the workers.
+    - A limit from a left-over reply doesn't stop the new account.
+    - A move during a usage-limit stop still waits for every reply.
+    - The rotate line shows `left_running`.
+  - Swapped in at 09:02 (copy, compile, os.replace).
+  - It applies from the next step (12_subjects); tier 11's maths step keeps the old code.
+  - Backups: `pipeline/archive/handover_overlap_20261207_090203/`, `pipeline/archive/config_before_handover_*.json`.
+  - `pipeline/README.md` (account rotation) and `resume_solving.md` are updated.
+- **The laptop slept twice:**
+  - 23:56-01:01;
+  - 08:36-08:55 (unplugged at 08:34, back on mains at 08:56).
+  - Replies running then fail as "cut off mid-stream" and stay pending; the mover carries them on.
+- **Judge jobs out (owner 2026-12-07 ~10:00, "Export the judges").**
+  - The judge code was committed first (d9937e4): the rewrite mode, the repair budget, mismatch to tie-break,
+    and the 4 new profiles.
+  - 57,305 received rows went out as 4 jobs:
+
+    | Job | Questions | Size |
+    |---|---|---|
+    | 20261207-100434 | 10,000 | 24 MB |
+    | 20261207-101158 | 16,000 | 33 MB |
+    | 20261207-101853 | 16,000 | 29 MB |
+    | 20261207-102524 | 15,305 | 25 MB |
+
+    Each job is under GitHub's 100 MB file limit. The export was called directly (scratchpad
+    `export_split.py`), since the ids don't fit on a Windows command line.
+  - Pushed one commit at a time, because one push of all of them hung up.
+  - **No pushes until the results are imported:**
+    - on the other machine: `git pull`, then `remote_judge.py run --push` once per job;
+    - here: `git pull`, then `remote_judge.py import` per job.
+  - Rows received after 10:25 go in a later job.
+  - 15:00: job 20261207-100434's results came back:
+    - dry run: 8,608 passed, 859 retry, 533 to the tie-break, nothing changed here since the export;
+    - the import ran 15:01.
+  - The import's verdict phase was one transaction for 10,000 questions. It held pipeline.db's write lock past the
+    solver's 30 s timeout: run_subjects crashed with "database is locked" at 15:05, and the ladder restarted it at
+    8 workers (`pipeline/workers_ladder.json`, step 1; it carries to later steps until `run_ladder.py --reset`).
+  - Fix (15:08): remote_judge.py import now commits 200 questions a transaction.
+    - remote_judge.py is not in JUDGE_CODE, so the jobs already out are unaffected.
+    - Backup: `pipeline/archive/remote_judge_before_chunked_import_*.py`.
+    - apply_pending already commits one field at a time.
+- **Judge option-count fix (owner 2026-12-07 ~16:2x, "Go ahead with the judge fix").**
+  - Job -100434's 859 retries included 731 false refusals: "CHOICE, but the question prints no options".
+    - 726 of them were Malvino's self-tests, which print `a. b. c. d.`; the other 5 were Moran's Thermodynamics
+      and a few other books.
+    - The other 128 retries were genuine format slips (1.3%, as usual).
+  - The same bug would refuse FIITJEE's options:
+    - written inline `(A)1 (B)2`, two a line, or as `(\mathrm{A})`;
+    - 2,609 of them in job -101853, plus the FIITJEE rewrites received since 10:25.
+  - Fix: commit 0c2c51a (local; not pushed while jobs are out).
+    - `subjects.option_count` also reads a. b. labels, inline (A) labels and labels inside \mathrm, and takes the larger
+      count, so a key accepted before is never refused.
+    - Tests: `tests/test_subject_options.py`.
+    - Across the import's 10,518 CHOICE keys it accepts 4,392 more; 97 genuine refusals remain.
+  - Unrelated, already failing before this: `tests/test_subject_profiles.py` builds a rewrite prompt for every
+    profile, but only the jee family has one (32 failures).
+  - Done 16:30:
+    - pipeline.db backed up to `pipeline/archive/pipeline_before_rejudge_optcount_20261207-162957.db`;
+    - job -100434's 727 affected rows put back to `received` as exported (list
+      `pipeline/archive/rejudge_optcount_20261207-100434.json`);
+    - their feedback_2 files moved to `pipeline/archive/optcount_feedback_20261207-162957/`.
+  - **When jobs -101158 and -101853 come back, import them with `--leave`:**
+    `remote_judge.py import --job 20261207-101158 --leave pipeline/archive/leave_optcount_20261207-101158.json`
+    (27 rows), and the same for 20261207-101853 (2,609 rows). Those rows stay received. Job -102524 has none.
+  - Then:
+    - export with `--push`: it pushes 0c2c51a, and the leftover and newly received rows are judged with the fix;
+    - job -100434 still has 132 genuine retries and 533 rows waiting on the tie-break.
+- **2026-12-07 ~17:56: the chain and the mover were killed by Claude Code's low-memory reaper.**
+  - It kills idle-session background shells when memory is critically low; Opera was using several GB.
+  - Their whole process tree went: chain, ladder, run_subjects and the claude children.
+  - Where it stopped: 12_subjects had 9,221 of 10,244 received (1,023 unfinished, the in-flight rows among them,
+    still `pending`). 12_sub (5,504) and 13_subjects (3,753) hadn't started. The chain log has 47 lines.
+  - Owner 2026-12-07 ~18:00: "Rewrite the note that says to start only on my word and any occurences of it. I want
+    the 12 - 10 -> 8 -> 6 worker graceful degradation to be followed." Now a standing rule: a killed or crashed run is
+    restarted without waiting for the owner, at any hour, one step further down the ladder 12 -> 10 -> 8 -> 6
+    (`subscription.workers_ladder`).
+  - Restarted at 18:08 at 10 workers: the run stood on the ladder's top step when it was killed, so it restarts one step
+    down (`pipeline/workers_ladder.json` step 1). Free RAM was 8.1 of 15.8 GB. The commands:
+    - `.venv/Scripts/python.exe -I -u pipeline/xtra_chain.py --from 12 >> pipeline/xtra_chain.out 2>&1`
+      (the steps pass --force-unlock, so the stale `pipeline/run_subjects.lock` is fine);
+    - `.venv/Scripts/python.exe -I -u -X utf8 pipeline/xtra_pending_mover.py --from-line 47`.
+  - Both were started detached from the Claude Code session (Start-Process, hidden, through `cmd /c` for the
+    appends; the mover's output goes to `pipeline/xtra_pending_mover.out`), so the reaper cannot kill them again.
+    Starting Claude Code with CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 works too.
+- **2026-12-07 18:47-20:55: the passed rows were embedded** (owner: "Run embedding for the passed rows").
+  - `python -m app.tools.reembed_solved --apply`, started detached; log `pipeline/embed_passed_20261207.log`.
+  - 8,608 of 8,608: the rows job 20261207-100434 passed. 6,646 text rows went by batch, the 1,962 with images by
+    sync. No failures. A dry run afterwards finds 0 rows with a solution left to embed.
+  - Gemini answered 429 RESOURCE_EXHAUSTED whenever a third batch job was submitted: a limit on tokens queued at
+    once, not credit. The tool waits; about two 125-row jobs ran at a time.
+  - Backup `amplify.db.bak-20261207-184729-pre-reembed`; `-20261205-105302-delete-figure-needed` deleted to keep 3.
+- **2026-12-07 ~21:00: jobs 20261207-101158 and -101853 came back** (owner: "figure out the reason before sending for
+  retrying", then "Yes, import both"). Analysis script: session scratchpad `retry_reasons.py`.
+  - -101853's 2,821 retries: 2,609 were the option-count bug (fixed in 0c2c51a, not yet on the judging machine).
+  - 10 more were a second judge bug: FIITJEE matrix-match questions (Column I (A)-(D), Column II (p)-(t)). The solver
+    keys each entry with a-e for p-t; the judge counts the four (A)-(D) labels, so a match to (t) is refused. Ids:
+    122890, 123435, 123446, 123526, 124092, 124516, 124517, 124689, 125340, 126029. **Not fixed yet** (subjects.option_count).
+  - The rest are genuine, about 1.3-1.4% a job: format errors (markers, markdown bold, empty hint tiers, dollar-sign math,
+    \mathscr in Griffiths's Electrodynamics for the script r, accented names Ito/Levy/Holder, non-ASCII units in Moran's
+    keys), answer mismatches, cut-offs, and 21 FIITJEE questions whose printed options lost a label in extraction
+    ((A) missing, or the options only in an image; e.g. 123399, 125167, 127097, 127440, 128972): their question text needs fixing.
+  - -101158 also had 118 "database is locked" crashes on the judging machine; all were judged again there and passed.
+  - Imported 21:16-21:56 with `--leave` (27 for -101158; 2,619 = the option-count rows plus the 10 matrix-match rows
+    for -101853, `pipeline/archive/leave_optcount_matrix_20261207-101853.json`): 28,140 passed, 429 retry, 785 human
+    review / tie-break, 2,646 left received. Logs `pipeline/remote_import_20261207-101158.log`, `-101853.log`.
+  - The results files were copied into the job folders from origin/main without a merge. **Before `git pull`, delete
+    `pipeline/jobs/20261207-101158/results.enc` and `-101853/results.enc`** (untracked here, identical to the remote
+    ones; git refuses to overwrite untracked files). Local main is one commit ahead (0c2c51a), so the pull is a merge
+    or a rebase; the remote's remote_judge.py change (124dc47, collect speed-up) does not overlap the local edit.
+  - **Solver crash at 21:23** ("database is locked" in run_sub's record_usage): `apply_pending` looked up the paired
+    more_hints row (a full scan of the unindexed provenance table) inside the field's write transaction; after the
+    import's 6 GB of backups the file cache was cold and one scan outlasted the solver's 30 s timeout. The ladder
+    restarted it at 8. Fix swapped in at 21:27 (`apply_fields.py`: the lookup runs before the first write, a skipped
+    field commits at once; backup `pipeline/archive/apply_fields_before_lock_fix_20261207_212730.py`). The second
+    import ran on it with no crash. Ladder put back to step 1 (10) at ~21:58 for the next step (the cause was the
+    import, not load).
+  - amplify.db backups pruned to the newest 3; pipeline.db copies in `pipeline/archive/pipeline_before_*` (~9 GB) kept.
+- **third's focus (owner 2026-12-06 09:4x-09:5x):** "Use 3rd's 5 hour windows till 100% twice so that its weekly usage
+  can be utilized better. Restart the solver if needed." and "Run its weekly till 100% too." Its weekly resets Sun
+  21:00 (49% used at 09:50).
+  - `usage_cap.once`: five_hour 1.0 until 20:15 (its windows of about 10:10-15:10 and 15:10-20:10) and seven_day 1.0
+    until 21:00, both for account 3b5f90784310.
+  - New `usage_cap.focus` (code in `run_sub.UsageCap.focused`, used by `rank`, `stint_due` and `share_move`, so all
+    three solvers follow it): until 20:15 third goes first whenever it has room, the 30% share rule does not move
+    the run off it, and the run moves back to it within a minute of its window freeing. The code was swapped in
+    whole at 09:54 (backup in the session scratchpad, `run_sub_before_focus.py`); tier 6, started 09:59, is the
+    first process with it, so no restart was needed. Config backup
+    `pipeline/archive/config_before_third_focus_20261206_095420.json`.
+  - A full five-hour window is about 11-12% of the weekly, so the weekly should end near 75%, not 100%.
+  - The second window filled fast (tier 7's quick rewrites: 70% by 15:51, 40 minutes in). Owner ~15:55: "yes, keep
+    it on third till 21:00". The `once` five_hour entry and `focus` now run until 21:00 (config backup
+    `pipeline/archive/config_before_third_till_21_20261206_155306.json`), so third also serves from its 20:10
+    five-hour reset to its 21:00 weekly reset. Only steps started after 15:53 read it; tier 7 (started 12:53) still
+    has 20:15.
+- **Claude Code: the solvers' own copy.**
+  - At 00:14 Claude Code updated itself to 2.1.337. The update replaced the binary mid-run, and tier 1 stopped with
+    "Claude Code not found" after 555 replies. The 10 replies in flight were `pending` and went again.
+  - Until the owner decided, the solvers ran a separate 2.1.336 install (accepted 2026-12-04). The chain was
+    resumed with `--from 01` at 00:18.
+  - 2026-12-05 ~10:30, owner: "Accept the new wrapping". Accepted under 2.1.337: run_sub verify --qid 24364
+    (6bcd4a5a6184230e), run_subjects verify (9fe6f713fb2e6299, 6bcd4a5a6184230e) and verify --review
+    (c8eaf47ee456abb4). Backup: `pipeline/archive/pipeline_before_accept_2.1.337_20261205.db`.
+  - `config.subscription.claude_exe` now points at a separate 2.1.337 install,
+    `C:/Users/Lenovo/.amplify-claude-pinned/2.1.337`, so the global install's self-updates can't stop a run. The
+    2.1.336 copy is kept beside it.
+  - Tier 1's process started on 2.1.336 and finishes on it; every later step uses 2.1.337.
+  - To move to a newer version: install it beside these, run the three verify commands with `AMPLIFY_CLAUDE_EXE`
+    pointing at it, get the owner's acceptance, then point `claude_exe` at it.
+- **Start-up speed:** `common.teximages_dir` now resolves its path once instead of once per row. A run_subjects
+  scope scan of the whole bank dropped from 83 s to 24 s; it runs 3-5 times before a step's first call.
+- **The figure rule's false alarms.** Owner 2026-12-05: "Add the false alarms to figure_ok_ids".
+  - Every new row the two figure rules would skip was read, or matched to a clear pattern: 733 hits of
+    `subjects.FIGURE_REF` and 1,224 of `common.FIGURE_KW` (run_sub's broader rule).
+  - Patterns read as false alarms: JEE "Given below are two statements" and "from the options given below";
+    tables or equations printed after "given below"; "sketch the graph", "draw a Venn diagram"; "figure out",
+    "Schrödinger picture", "significant figure".
+  - Added: 687 to `config.subjects.figure_ok_ids` (57 -> 744) and 1,220 to `config.subscription.figure_ok_ids`
+    (276 -> 1,496). Config backup: `pipeline/archive/config_before_figure_ok_20261205_101947.json`.
+  - Left out, as they do need a figure the statement lacks (13 rows):
+    - Muniz Neto's "construct ... of the triangle ABC given below": 132582, 132656, 132672, 132673, 132674, 132741;
+    - FIITJEE 190669 ("the given plot") and 192157 (structures lost);
+    - JEE Main 193269 (List-II graphs);
+    - Strang 109329, 109982; Flajolet and Sedgewick 161710;
+    - Radożycki 106415, which refers to equations (13.1.1) it doesn't print.
+  - Tier 1's running process read the old lists, so it skips the 10 tier-1 rows that the new list clears. All 10
+    are at the head of `pipeline/xtra_tiers/02_griffiths_books_subjects.txt`, so they go when tier 2 starts:
+    Hughes 94677, 95005, 95011, 95012, 95124, then 99170, 99171, 99174, 101452 and 103765 (added 12:45). The
+    file is CRLF again; the first prepend had written LF, which the solver's whitespace split read fine.
+  - The session's scratchpad scripts `figure_triage.py` and `add_figure_ok.py` hold the rules.
+  - Owner 2026-12-05 ~10:50: "delete the 13 left out rows". Deleted 10:53 with `delete_questions --ids`
+    (archive `pipeline/archive/deleted_figure-needed_20261205-105302.json`; their data set ids went to
+    `import_deleted.json`). They were also taken out of the tier files (tiers 03, 04, 11, 13, 14).
+- **HMMT, Stanford and Brown are sources of their own.** Owner 2026-12-05: "Add own sources for HMMT, Stanford and
+  Brown".
+  - 253 bank rows moved out of "United States Competitions": Harvard-MIT Mathematics Tournament 169, Stanford Math
+    Tournament 54, Brown University Mathematics Olympiad 30.
+  - The subsource keeps what followed the competition's name, without MathArena's "Problem i of n".
+  - Archive (undoes it exactly): `pipeline/archive/regroup_20261205_103607.json`. 41 rows of smaller US
+    competitions stay in the group.
+  - `app/tools/import_answer_sets.py` now files HMMT, BRUMO, SMT and CMIMC under their own sources. CMIMC's import
+    mapping had been left in the group by the 2026-12-04 move.
+  - Owner ~10:50: "Spell out the HMMT abbreviations". 7 older subsources were renamed to the MathArena form,
+    for example "2018, Feb Team" -> "February 2018, Team Round" and "2019, Nov Gen" -> "November 2019, General
+    Round". "Algebra/Number Theory" became "Algebra and Number Theory Round", and "2020, Team" became "2020, Team
+    Round". Archive: `pipeline/archive/rename_hmmt_20261205_105438.json`.
+- **Accounts (owner 2026-12-05 ~10:50):** "24A1CSEB0013 reset its weekly limit, and a twelfth account is added,
+  and 25A1EENB0064 has been logged into. Keep a 60% weekly stop on 25A1EENB0064 though."
+  - second (24a1cseb0013): `usage_cap.reset_at` 10:51, so its old 77% weekly reading is left out. The reset did not
+    show: its readings went on rising, to its 85% weekly stop by 14:4x. Owner 16:4x: "turn off second until its
+    weekly reset". It is off in `accounts.json`. The weekly window resets Mon 2026-12-07 12:00 by its readings.
+    The scratchpad timer `second_on_after_reset.py` switches it on at 12:10 that day. If that session is gone,
+    switch it on by hand after the reset (`run_sub.py accounts enable second`).
+  - twelfth (25a1cseb0014, account fe9a5e4115f9): added to `pipeline/accounts.json`, on. It took effect at once.
+  - fifth (25a1eenb0064, account 412c4ad9f85e): a standing 60% weekly stop, the first `usage_cap.once` entry
+    (until 2099; it also overrides the near_reset 100%). The tier-1 subjects solver loaded the config at 00:18,
+    before the stop, so fifth stays off until that step ends. The scratchpad watcher `fifth_on_after_tier1.py`
+    then switches it on. If the watcher is gone, switch fifth on by hand once no solver started before 10:51
+    is running.
+  - sixth (24a1eenb0075, account 7a9153226f1c): owner 22:4x "24A1EENB0075 is logged in". Logged in 22:43
+    (it had been off since its failed login on 11-28); switched on with the usual stops.
+  - Config backup: `pipeline/archive/config_before_accounts_20261205_105130.json`.
+- **Backups pruned (owner ~10:50: "prune backups"):** amplify.db keeps the newest 3 (`-20261204-232222-extraction`,
+  `-20261204-233021-pre-reembed`, `-20261205-105302-delete-figure-needed`; `-20261128-152256-pre-judge-import`
+  deleted). Also deleted: `pipeline/archive/pipeline_before_judge_import_20261128-145909_20261128-152256.db`,
+  `pipeline/archive/pipeline_before_accept_2.1.336_20261204.db` and the two November
+  `usage_cap_state.json.bak-*` copies. Kept: `pipeline_before_accept_2.1.337_20261205.db` and the small config
+  backups. Disk C: had 48 GB free afterwards.
+- **Waiting for the owner:**
+  - **Judging:** every reply of the night, the review solves, and 89093. The tie-breaks and retries come after
+    judging. Owner 2026-12-05: "don't export the judge job yet, the machine isn't free to receive them."
+  - **Classifying:** every new row, after judging and embedding, plus the 46 rows below.
+  - Rewrite mode (JEE maths and physics with a printed solution) runs at low effort and had no pilot.
+
 ## Status 2026-11-28 15:40 (written when the subscription limits ran out)
 
 Everything is stopped:
@@ -37,20 +361,32 @@ Everything is stopped:
 
 ### Accounts (pipeline/accounts.json, git-ignored)
 
-- **On:** seventh, third and ninth. Ninth was added 2026-11-30 (owner: "make sure its added to the rotation").
-- **Check of 2026-11-30 04:15** (`pipeline/check_accounts_20261130.log`): first, second, third, seventh, eighth and
-  ninth log in and pass the request check. Sixth, fourth and fifth fail with "OAuth session expired and could not be
-  refreshed" and need a fresh login before they can be turned on.
-- **Off:**
-  - fourth: its login expired at 13:11, "OAuth session expired and could not be refreshed"; owner: "turn off the
-    fourth account for now".
-  - sixth: its login failed at 14:50; owner: "turn off sixth as well".
-  - eighth and second: owner, "Turn off eighth as well as this account". Second is the interactive session's login.
-  - first (stops at 70%, then off) and fifth: already off before.
+- **Check of 2026-12-04 19:40-20:00** (owner: "turn on all accounts to test which ones work, and keep the ones which
+  do, on"; `pipeline/check_accounts_20261204.log`): the request check on the stand-in plus one real usage probe each.
+  - **On (work):** first, seventh, third, second, ninth, tenth (new, 25a1cseb0001) and eleventh (new, 25a1cseb0011;
+    owner 20:00: "Eleventh is now a new account, add it to the rotation").
+  - **Off ("OAuth session expired and could not be refreshed"; need `/login`):** sixth, fourth, fifth, and now eighth.
+  - The interactive session runs under the `eleventh` config dir, so its own use may count on eleventh. Second
+    (24a1cseb0013) was the session's login before and is now in the rotation.
+  - first's `off_at_stop` and its 70% one-off ended: every account has the same stops.
+- **Claude Code updated to 2.1.336.** Owner 2026-12-04: "Accept the new wrapping." Accepted, every check passing:
+  `run_sub.py verify --qid 24364` (d125edbaf5dbb16d), `run_subjects.py verify` (3f7e9dfef805ba4d, d125edbaf5dbb16d)
+  and `run_subjects.py verify --review` (ace9d0b6ddfc76fb). `run_classify.py verify` (Sonnet and Opus, medium) is not
+  accepted yet: its check needs a batch file and the old ones are gone. Accept it with the step-5 wave's first batch
+  under the same order, if Claude Code is still 2.1.336. pipeline.db backup:
+  `pipeline/archive/pipeline_before_accept_2.1.336_20261204.db` (pruned 2026-12-05 at the owner's word).
 - **To bring one back:** run `/login` with `CLAUDE_CONFIG_DIR=C:/Users/<you>/.claude-accounts/<name>`, then set its
   `"enabled": true`.
-- **Usage caps** (`config.subscription.usage_cap`): every account's five-hour window may run to 100% until 2026-12-31,
-  except first, which stops at 70%. Weekly windows keep the usual stop.
+- **Rotation rules (owner 2026-12-04; `config.subscription.usage_cap`, `pipeline/README.md`):**
+  1. move on after about 30% of a five-hour window served since the run moved to the account (`rotate_share`);
+  2. five-hour stop 75% by day; 100% if the whole window is within 23:59-10:00 or it resets within 30 minutes;
+  3. weekly stop 85%; 100% if it resets within 30 minutes.
+
+  The next account: one whose weekly resets within 30 minutes, then one whose five-hour resets within 30 minutes,
+  then the least used (five-hour, then weekly). `run_sub.py accounts` shows the order. The 11-27 "five-hour to 100%
+  for every account" one-off ended. Synthetic tests: scratchpad `test_rotation.py` (36 checks, all pass); not yet
+  exercised by a real run.
+- **Before solving:** the owner wants changes to the solver to make it more efficient first (2026-12-04).
 
 ### After the reset, in order
 

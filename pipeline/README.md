@@ -217,16 +217,51 @@ windows ended at 0.82 on average and never above 0.885.
 Account rotation (owner 2026-11-21; Anthropic advised rotating between one's own
 accounts, never a "serving" system that uses several at once): with a
 git-ignored `pipeline/accounts.json`, each account logs in once under its own
-Claude Code config dir (`CLAUDE_CONFIG_DIR`) and the solver uses one at a time,
-in the file's order. When the active account reaches a stop (any window at the
-cap above, or a usage limit), the replies still running finish and the run moves
-to the first account in the list that is on, logged in and not held by its own
-readings; only when every account is held does it wait, for the first to free.
-An edit of the list (order, on/off) applies once the running replies are done.
-Owners' one-offs (`once`) still name one account each. `run_sub.py accounts`
-shows each account's windows (reading / stop, reset), which one is in use, free or
-held, and the pool (mean use over the accounts on, room left to the stops).
-Without the file the solver uses Claude Code's default login, as before.
+Claude Code config dir (`CLAUDE_CONFIG_DIR`) and the solver sends new questions
+under one account at a time.
+
+The handover (owner 2026-12-07: "Rewrite the one account at a time rule. It is
+worth it for this big of cost to throughput", after Anthropic support agreed to
+it). A move waits at most `usage_cap.handover_wait_min` (3) for the replies still
+running (`run_sub.handover_due`). The ones left then finish on the account they
+started under, and count on it, while the next account serves. The total of
+claude processes stays within the workers. A limit reported by one of them is
+that account's: the question goes again first, and the run carries on. A move
+asked while a usage limit has stopped the run still waits for every reply, as
+before. With `null` every move waits for all of them.
+
+Before this, a move waited for every running reply. The Extra.zip chain's 161
+handovers cost about 822 of 56,939 rows (1.4%), and one of them waited 14.6
+minutes behind a 1,164 s reply.
+
+The rules of 2026-12-04 (owner): the run moves on (as above) when the account
+in use
+
+1. has served about 30% of its five-hour window since the run moved to it (its
+   *stint*; `usage_cap.rotate_share`, `run_sub.share_move`). The replies still
+   running count at their mean cost, so the stint ends near 30%. A window reset
+   during a stint counts on from 0. With no other account free, it serves on and
+   moves as soon as one is;
+2. reaches its five-hour stop: 75% by day (`max` 0.90 less
+   `margin_by_window.five_hour` 0.15), 100% for a window wholly within
+   23:59-10:00 (`hours`, which may run past midnight) or resetting within 30
+   minutes (`near_reset`); or
+3. reaches its weekly stop: 85% (`max` less `margin`), 100% when resetting within
+   30 minutes (`near_reset`); or a usage limit.
+
+The next account is picked among those on, logged in and not held by their own
+readings (`run_sub.pick_account`, `UsageCap.rank`): first one whose weekly window
+resets within 30 minutes (`priority_reset_minutes`), then one whose five-hour
+window does, then the least used (five-hour use, then weekly use; the list's order
+breaks ties). An account with room for `rotate_room` replies at once goes before
+one near its stop. Only when every account is held does the run wait, for the
+first to free. An edit of the list (on/off) applies at the next move, as above;
+the account in use is kept if it is still on and free. Owners' one-offs
+(`once`) still name one account each. `run_sub.py accounts` shows each account's
+windows (reading / stop, reset), which one is in use (with its stint), free or
+held, the order the next pick would take, and the pool (mean use over the
+accounts on, room left to the stops). Without the file the solver uses Claude
+Code's default login, as before.
 
 ```
 python pipeline/scripts/run_sub.py verify [--qid N] [--accept]   # free: capture the request on a local stand-in server and check it
@@ -375,6 +410,90 @@ python pipeline/scripts/run_subjects.py verify                      # free: the 
 python pipeline/scripts/run_subjects.py solve --ids 1,2,3 [--workers 6] [--wait-on-limit]
 python pipeline/scripts/run_subjects.py precheck | review [--ids ...]   # rules only, no XeLaTeX; review writes outputs/_review/<name>.html
 ```
+
+### Fewer tokens per question (owner 2026-12-04: "Implement 1 and 2")
+
+- **Repair, not re-solve** (`repair.py`, `config.repair`). A reply the checks
+  reject for its form used to come back as a full re-solve at the question's
+  effort. Now, at the retry:
+  - the mechanical repairs run first (`common.repair_text_slips`, `drop_outside_markers`;
+    the answer key's *what it is* label in `subjects.repair_reply`): markdown bold,
+    unescaped `%`, `&` and `#`, typographic characters, text before the first or after
+    the last marker, an over-long or symbol-laden label. When every error the judge
+    named is a local one and the previous reply now passes the local checks, it goes
+    back to the judge with no model call (`transport: local repair`);
+  - otherwise one call at `repair.effort` (low) with the same system prompt: the
+    question, the errors and the previous reply, asking for only the sections that
+    change (the whole reply when the structure is broken). The sections are spliced
+    in and must pass the local checks (no compiles); else the full re-solve follows
+    in the same attempt.
+  - A repaired attempt the judge rejects again gets the full re-solve, never a second
+    repair, and its attempt budget grows by one (`run.judge_one`).
+  - The stored reply keeps the question's effort in its attribution; the usage row has
+    the repair's own effort; `response_<n>.json` has a `repair` entry. On 2026-11 data
+    the local repairs alone settle about 90% of aids, 29% of solve and 13% of maths
+    format retries.
+- **Disagreement straight to the tie-break** (`subjects.mismatch_to_tiebreak`). A first
+  subject solve whose answer disagrees with the stored answer goes to the high-effort
+  tie-break, not to a second solve at the same effort (which agreed with the stored
+  answer 286 times in about 2,900). `tiebreak_rows` also takes received first attempts.
+  Maths keeps its second solve (it agreed 146 times in 387).
+- **Answer-key prompt** (s8): the error types the checks caught most are spelled out
+  in `answer_key.md`.
+
+### Over the output limit: deleted (owner 2026-12-04)
+
+"I want to delete question rows whose output goes over the 128k tokens limit, from
+now on." A reply cut off at an output cap of `subscription.delete_over_output_tokens`
+(128000) or more is not retried: the question goes to pipeline.db `delete_queue`
+(`common.queue_deletion`) and every solver queue skips it. Then:
+
+```
+python -m app.tools.delete_questions --queue [--apply] [--prune-backups 3]
+python -m app.tools.delete_questions --ids 1,2 --reason "owner ...: ..." --apply
+```
+
+One backup, an archive `pipeline/archive/deleted_<label>_<time>.json` (every row
+touched in both databases), the rows deleted, `hold_ids` and the import maps
+updated, and the data set ids added to `app/data/appdata/import_deleted.json`, which
+`import_extraction.py` reads so a re-import leaves them out.
+
+### Worker ladder (owner 2026-12-04, 2026-12-07)
+
+"I want the 12 - 10 -> 8 -> 6 worker graceful degradation to be followed" (2026-12-07;
+from 2026-12-04 it was "10 workers, then 8 when a crash occurs, then 6 as the default").
+Chains run each solver through `run_ladder.py`, which adds `--workers` from
+`subscription.workers_ladder` ([12, 10, 8, 6]) at the step stored in
+`pipeline/workers_ladder.json`. A crash (a traceback, a Windows fault, or 5 "claude did
+not start" in a run) steps it down and restarts with `--force-unlock`; at 6 it stays.
+A run killed from outside, which takes the ladder down with it (Claude Code's low-memory
+reaper, a reboot), is restarted the same way without waiting for the owner, at any hour:
+one step further down (the stored step + 1), after the old process tree is gone. Stops a
+solver makes itself (the request, version and wrapping checks, the usage caps) are not
+crashes and still wait for the owner. A run started by hand without `--workers` uses 6.
+
+```
+python pipeline/scripts/run_ladder.py --log pipeline/run_x.log -- python -u pipeline/scripts/run_subjects.py solve --wait-on-limit
+python pipeline/scripts/run_ladder.py --show | --reset
+```
+
+### JEE and review questions (owner 2026-12-04)
+
+A profile may name a template family (`## family`): `jee` uses
+`prompts/subject/jee_solve.md` and `jee_rewrite.md`, `review` uses `review_solve.md`.
+- **JEE Mathematics, JEE Physics** (FIITJEE, JEE Main, JEE Advanced and IIT-JEE,
+  Gupta and Joshi): a solve is written the way a strong candidate solves under time
+  pressure, every shortcut and nonstandard formula stated with its conditions and
+  why it holds. A question with a printed solution gets the new `rewrite` mode: the
+  printed solution is rewritten to be clearer with its route kept (BOOK CHECK line
+  first; the book's solution stays, the rewrite fills the generated solution), at
+  `subjects.rewrite_effort`. A tie-break of a rewrite row is a blind solve.
+- **Calculus Review**: Thomas' Questions to Guide Your Review, descriptive: a model
+  answer, POINTS keys, one or two hints, and connections instead of exercise
+  takeaways.
+- Routing without a classifier call: `subjects.assignments_file` lists JSON files of
+  `{question id: {subject, mode}}` (`run_subjects.routed`); they win over the
+  taxonomy and the solution kind.
 
 ### Old stored solutions (questions.solution): check and mechanical repair
 
