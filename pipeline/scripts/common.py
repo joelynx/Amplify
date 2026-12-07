@@ -20,6 +20,7 @@ import re
 import sqlite3
 import subprocess
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -96,8 +97,15 @@ def app_db_path(cfg: dict) -> Path:
     return (REPO_DIR / cfg["paths"]["app_db"]).resolve()
 
 
+@lru_cache(maxsize=None)
+def _resolved(rel: str) -> Path:
+    return (REPO_DIR / rel).resolve()
+
+
 def teximages_dir(cfg: dict) -> Path:
-    return (REPO_DIR / cfg["paths"]["teximages"]).resolve()
+    # resolved once per path: a scope scan calls this for every row, and resolving the OneDrive path took
+    # most of the scan (53 of 83 s for the whole bank, 2026-12-04)
+    return _resolved(cfg["paths"]["teximages"])
 
 
 def app_conn(cfg: dict, *, readonly: bool = True) -> sqlite3.Connection:
@@ -389,6 +397,28 @@ def log_event(conn: sqlite3.Connection, qid: int | None, stage: str, detail: str
     conn.commit()
 
 
+# Questions to delete from the bank (owner 2026-12-04: "delete question rows whose output goes over the
+# 128k tokens limit, from now on"). The solvers queue them; app/tools/delete_questions.py --queue deletes
+# them in one pass (backup, archive, hold_ids, import maps) and fills deleted_at. Every solver queue skips
+# a queued question meanwhile.
+DELETE_QUEUE_SQL = ("CREATE TABLE IF NOT EXISTS delete_queue (question_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, "
+                    "created_at TEXT NOT NULL, deleted_at TEXT)")
+
+
+def queue_deletion(conn: sqlite3.Connection, qid: int, reason: str) -> None:
+    conn.execute(DELETE_QUEUE_SQL)
+    conn.execute("INSERT OR IGNORE INTO delete_queue (question_id, reason, created_at) VALUES (?,?,?)",
+                 (qid, reason, now_iso()))
+    conn.commit()
+    upsert_status(conn, qid, status="needs_human_review", note=f"queued for deletion: {reason}"[:400])
+    log_event(conn, qid, "delete", f"queued for deletion: {reason}")
+
+
+def queued_deletions(conn: sqlite3.Connection) -> set[int]:
+    conn.execute(DELETE_QUEUE_SQL)
+    return {r[0] for r in conn.execute("SELECT question_id FROM delete_queue WHERE deleted_at IS NULL")}
+
+
 def pipeline_wrote(conn: sqlite3.Connection, qid: int, field: str, value, before_id: int | None = None) -> bool:
     """True when `value` (the field's current content in the app database) is exactly what
     the pipeline wrote there earlier, so a newer run may replace it."""
@@ -665,12 +695,116 @@ def drop_doubled_hint_ends(lines: list[str]) -> list[str]:
     return notes
 
 
+# Typographic characters solvers write although format rule 9 asks for ASCII (owner 2026-12-04: "repair
+# formatting failures instead of re-solving"). Each has one plain spelling that means the same; a dash
+# depends on the mode (-- in text is an en dash, in math two minus signs). Curly double quotes go: the
+# rules allow no quotation marks, and the phrase reads the same without them.
+TYPO_TEXT = {"\u2018": "'", "\u2019": "'", "\u201c": "", "\u201d": "", "\u2013": "--", "\u2014": "---",
+             "\u2212": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u2002": " ", "\u2003": " ",
+             "\u200b": "", "\u2026": "\\ldots{}"}
+TYPO_MATH = dict(TYPO_TEXT, **{"\u2013": "-", "\u2014": "-", "\u00a0": "~", "\u2009": "\\,", "\u202f": "\\,"})
+MD_BOLD = re.compile(r"\*\*([^*\n]+?)\*\*")
+_ENV_RE = re.compile(r"\\(begin|end)\{([A-Za-z*]+)\}")
+_CMD_RE = re.compile(r"\\[A-Za-z]+")
+
+
+def repair_text_slips(lines: list[str]) -> list[str]:
+    """Mechanical repairs of the formatting slips the checks reject most after the ones
+    repair_line_slips makes, on the reply's lines in place (marker lines are left alone); returns
+    what was repaired (owner 2026-12-04: repair formatting failures instead of re-solving):
+    markdown **bold** written as \\textbf{bold} (on a line whose ** pair up); an unescaped % (a
+    percent sign; replies have no comments) escaped; & and # in text mode escaped; the typographic
+    characters of TYPO_TEXT / TYPO_MATH made ASCII. Math mode is tracked as text_mode_problems
+    tracks it, across lines; a marker line ends any math."""
+    notes: list[str] = []
+    fixed = {"bold": 0, "pct": 0, "amp": 0, "typo": 0}
+    in_math = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("%%%"):
+            in_math = False
+            continue
+        if "**" in line and line.count("**") % 2 == 0:
+            new = MD_BOLD.sub(lambda m: f"\\textbf{{{m.group(1).strip()}}}", line)
+            if "**" not in new:
+                fixed["bold"] += line.count("**") // 2
+                line = new
+        buf: list[str] = []
+        j, n = 0, len(line)
+        while j < n:
+            ch = line[j]
+            if ch == "\\":
+                nxt = line[j + 1] if j + 1 < n else ""
+                if nxt in ("(", "["):
+                    in_math = True
+                elif nxt in (")", "]"):
+                    in_math = False
+                m = _ENV_RE.match(line, j) or _CMD_RE.match(line, j)
+                if m:
+                    if m.re is _ENV_RE and m.group(2) in TOP_LEVEL_MATH_ENVS:
+                        in_math = m.group(1) == "begin"
+                    buf.append(m.group(0))
+                    j = m.end()
+                else:
+                    buf.append(line[j:j + 2])
+                    j += 2
+                continue
+            if ch == "$":
+                k = 2 if line[j:j + 2] == "$$" else 1
+                buf.append(line[j:j + k])
+                j += k
+                in_math = not in_math
+                continue
+            if ch == "%":
+                buf.append("\\%")
+                fixed["pct"] += 1
+            elif ch in "&#" and not in_math:
+                buf.append("\\" + ch)
+                fixed["amp"] += 1
+            elif ch in TYPO_TEXT:
+                buf.append((TYPO_MATH if in_math else TYPO_TEXT)[ch])
+                fixed["typo"] += 1
+            else:
+                buf.append(ch)
+            j += 1
+        lines[i] = "".join(buf)
+    labels = {"bold": "markdown bold made \\textbf", "pct": "unescaped % escaped",
+              "amp": "& or # in text mode escaped", "typo": "typographic characters made ASCII"}
+    notes += [f"{labels[k]} ({v})" for k, v in fixed.items() if v]
+    return notes
+
+
+def drop_outside_markers(lines: list[str], first: str) -> list[str]:
+    """Text before the reply's first marker line (when that marker is there: 'Here is the
+    solution:') and after the hint's last END line (a closing remark), blanked in place; only
+    the sections are read, so the lines carry nothing (owner 2026-12-04). Returns what was dropped."""
+    notes: list[str] = []
+    at = [i for i, line in enumerate(lines) if line.strip().startswith("%%%")]
+    if not at:
+        return notes
+    s0 = lines[at[0]].strip()
+    if s0 == first or (first.endswith(":") and s0.startswith(first)):
+        before = [i for i in range(at[0]) if lines[i].strip()]
+        for i in before:
+            lines[i] = ""
+        if before:
+            notes.append(f"{len(before)} line(s) before the first marker dropped")
+    ends = [i for i in at if HINT_END.fullmatch(lines[i].strip())]
+    if ends:
+        after = [i for i in range(ends[-1] + 1, len(lines)) if lines[i].strip()]
+        if after and not any(lines[i].strip().startswith("%%%") for i in after):
+            for i in after:
+                lines[i] = ""
+            notes.append(f"{len(after)} line(s) after the hint's END dropped")
+    return notes
+
+
 def repair_slips(text: str) -> tuple[str, list[str]]:
-    """repair_line_slips and drop_doubled_hint_ends on a whole math reply, before any check and
-    again when assemble.py stores the accepted reply (owner 2026-11-11), so the stored solution
-    is the checked one."""
+    """repair_line_slips, drop_doubled_hint_ends, repair_text_slips and drop_outside_markers on a
+    whole math reply, before any check and again when assemble.py stores the accepted reply (owner
+    2026-11-11), so the stored solution is the checked one."""
     lines = text.replace("\r\n", "\n").split("\n")
-    notes = repair_line_slips(lines) + drop_doubled_hint_ends(lines)
+    notes = (repair_line_slips(lines) + drop_doubled_hint_ends(lines) + repair_text_slips(lines)
+             + drop_outside_markers(lines, "%%% BEGIN SOLUTION"))
     return "\n".join(lines), notes
 
 
@@ -1073,3 +1207,16 @@ def resolve_image(name: str, tex_dir: Path) -> Path | None:
         if c.is_file():
             return c
     return None
+
+
+def read_ids(arg: str | None) -> tuple[list[int] | None, bool]:
+    """--ids: "1,2,3", or "@FILE" (a JSON list of ids, or ids separated by commas or whitespace). Returns the ids and
+    whether they came from a file: a file's ids outside the solver's scope are skipped, not an error (the tier files of
+    the owner's priority order, owner 2026-12-04, may name rows deleted or finished since they were written)."""
+    if not arg:
+        return None, False
+    if arg.startswith("@"):
+        text = Path(arg[1:]).read_text(encoding="utf-8").strip()
+        vals = json.loads(text) if text.startswith("[") else re.split(r"[\s,]+", text)
+        return [int(x) for x in vals if str(x).strip()], True
+    return [int(x) for x in arg.split(",") if x.strip()], False

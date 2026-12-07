@@ -373,7 +373,10 @@ def hint_leak_errors(hint: str, answer_type: str, answer: str) -> list[str]:
     return errs
 
 
-def validate_solver_text(qid: int, text: str, cfg: dict, stored_answer: str | None, question: str | None = None) -> dict:
+def validate_solver_text(qid: int, text: str, cfg: dict, stored_answer: str | None, question: str | None = None,
+                         compile_checks: bool = True) -> dict:
+    """Mechanical checks on one math reply. compile_checks=False leaves out the XeLaTeX and web-view
+    checks (the solvers' own check of a repaired reply, owner 2026-12-04; the judge always compiles)."""
     d = q_dir(qid)
     res: dict = {
         "question_id": qid,
@@ -424,18 +427,19 @@ def validate_solver_text(qid: int, text: str, cfg: dict, stored_answer: str | No
     pieces = dict(main)
     for k, tier in enumerate(tiers):
         pieces[hint_piece_name(k)] = tier
-    pdf = check_parts(pieces, cfg=cfg)
-    res["pdf_ok"] = pdf["ok"]
-    for e in pdf["errors"]:
-        k = hint_tier_of(e, len(tiers))
-        (tier_errs[k] if k is not None else res["errors"]).append(f"pdf: {e}")
-    if not pdf["ok"]:
-        res["pdf_log_tail"] = pdf["log_tail"][-1200:]
-    web = check_web_parts(pieces, d)
-    res["web_ok"] = web["ok"]
-    for e in web["errors"]:
-        k = hint_tier_of(e, len(tiers))
-        (tier_errs[k] if k is not None else res["errors"]).append(f"web: {e}")
+    if compile_checks:
+        pdf = check_parts(pieces, cfg=cfg)
+        res["pdf_ok"] = pdf["ok"]
+        for e in pdf["errors"]:
+            k = hint_tier_of(e, len(tiers))
+            (tier_errs[k] if k is not None else res["errors"]).append(f"pdf: {e}")
+        if not pdf["ok"]:
+            res["pdf_log_tail"] = pdf["log_tail"][-1200:]
+        web = check_web_parts(pieces, d)
+        res["web_ok"] = web["ok"]
+        for e in web["errors"]:
+            k = hint_tier_of(e, len(tiers))
+            (tier_errs[k] if k is not None else res["errors"]).append(f"web: {e}")
 
     # Stored Answer (e.g. AIME, an answer key): a free correctness signal. Numbers are compared,
     # also when written with fractions, roots, powers or pi (since 2026-11-20); anything else

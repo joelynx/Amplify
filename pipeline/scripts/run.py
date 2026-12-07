@@ -403,6 +403,12 @@ def judge_one(qid: int, cfg: dict, app, pc) -> str:
     # The review solve that replaces human review (owner 2026-11-08): its own attempt budget.
     review_from = row["review_from"] if "review_from" in row.keys() else None
     cap = review_from + int((cfg.get("subjects") or {}).get("review_max_attempts", 3)) - 1 if review_from else None
+    # Repairs (repair.py, owner 2026-12-04): a repaired attempt the checks reject gets the full re-solve
+    # it would have had, so each repair (or local repair) before this attempt adds one to the budget.
+    repairs = sum(1 for a in range(1, attempt + 1) if (d / f"response_{a}.json").exists()
+                  and read_json(d / f"response_{a}.json").get("repair"))
+    if repairs:
+        cap = (cap or int(cfg.get("max_attempts", 2))) + repairs
 
     if resp.get("stop_reason") == "refusal":
         cat = (resp.get("stop_details") or {}).get("category")
@@ -417,7 +423,7 @@ def judge_one(qid: int, cfg: dict, app, pc) -> str:
     # Only the source's own answer is a reference; one an earlier pipeline run filled in is not.
     own_answer = pipeline_wrote(pc, qid, "answer", q["answer"])
     stored = None if is_blank(q["answer"], cfg["empty_answer_sentinels"]) or own_answer else q["answer"]
-    subject_mode = row["mode"] in ("solve", "aids")  # a non-math subject (subjects.py)
+    subject_mode = row["mode"] in ("solve", "aids", "rewrite")  # a non-math subject (subjects.py)
     if subject_mode:
         import subjects
 
@@ -445,6 +451,16 @@ def judge_one(qid: int, cfg: dict, app, pc) -> str:
     if not res["ok"]:
         return _fail(qid, attempt, cfg, pc, kind="feedback", errors=res["errors"], previous_text=text, max_attempts=cap)
     if res.get("answer_mismatch") and tiebreak_note is None:
+        if subject_mode and not row["tiebreak"] and (cfg.get("subjects") or {}).get("mismatch_to_tiebreak"):
+            # Owner 2026-12-04 ("Implement 2"): a second solve at the same effort agreed with the stored
+            # answer only 286 times in about 2,900; the disagreement goes straight to the high-effort
+            # tie-break (run_subjects.py tiebreak), which replaces the stored answer only when it agrees
+            # with this solve.
+            upsert_status(pc, qid, status="needs_human_review", accepted_attempt=attempt, answer_mismatch=1,
+                          note=f"attempt {attempt} rejected: {MISMATCH_REASON} ({res.get('stored_answer')}); "
+                               "straight to the tie-break")
+            log_event(pc, qid, "collect", f"attempt {attempt} disagrees with the stored answer; waits for the tie-break")
+            return "to_tiebreak"
         return _fail(qid, attempt, cfg, pc, kind="blind",
                      reason=f"{MISMATCH_REASON} ({res.get('stored_answer')})", mismatch=True)
     if res.get("book_problem"):  # aids: the book's own solution looks wrong; the owner decides

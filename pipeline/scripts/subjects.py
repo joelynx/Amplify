@@ -31,6 +31,7 @@ from common import (
     check_web_parts,
     content_problems,
     drop_doubled_hint_ends,
+    drop_outside_markers,
     fetch_question,
     get_status,
     hint_piece_name,
@@ -48,6 +49,7 @@ from common import (
     queue_more_hints,
     read_text,
     repair_line_slips,
+    repair_text_slips,
     settle_hint_tiers,
     split_hint_tiers,
     strip_code_fences,
@@ -59,7 +61,10 @@ from common import (
 
 SUBJECT_PROMPTS = PROMPTS_DIR / "subject"
 TAXONOMY_JSON = REPO_DIR / "taxonomy" / "taxonomy.json"
-MODES = ("solve", "aids")
+MODES = ("solve", "aids", "rewrite")
+# rewrite (owner 2026-12-04, JEE): the stored solution is rewritten to be clearer; the reply has the solve
+# sections after a BOOK CHECK line, and its solution goes where a solve's does (the book's solution stays)
+WITH_BOOK = ("aids", "rewrite")
 
 SOLVE_MARKERS = [
     "%%% BEGIN SOLUTION", "%%% END SOLUTION",
@@ -74,6 +79,11 @@ AIDS_MARKERS = [
     "%%% BEGIN ANSWER KEY", "%%% END ANSWER KEY",
     "%%% BEGIN HINT", "%%% END HINT",
 ]
+REWRITE_MARKERS = ["%%% BOOK CHECK:"] + SOLVE_MARKERS
+
+
+def markers_for(mode: str) -> list[str]:
+    return {"solve": SOLVE_MARKERS, "aids": AIDS_MARKERS, "rewrite": REWRITE_MARKERS}[mode]
 KINDS = ("NUMBER", "CHOICE", "TRUEFALSE", "EXPRESSION", "POINTS")
 # A reply that writes out a tool call (the solver has no tools; seen when a question asks for a
 # computer solution): the feedback says so plainly, since a missing marker alone does not explain it.
@@ -128,7 +138,7 @@ def attachments(cfg: dict, q: dict, mode: str) -> tuple[list[tuple[str, Path]], 
         reason = None  # read and found not to need a figure (the rule's hit is a false alarm)
     if not cfg.get("attach_images"):
         return [], reason
-    texts = [q["latexcode"]] + ([q["solution"] or ""] if mode == "aids" else [])
+    texts = [q["latexcode"]] + ([q["solution"] or ""] if mode in WITH_BOOK else [])
     images, missing = question_images(texts, teximages_dir(cfg))
     if missing:
         return [], missing
@@ -167,12 +177,16 @@ def load_profile(cfg: dict, subject: str) -> dict[str, str]:
 def system_prompt(cfg: dict, mode: str, subject: str) -> str:
     """The system prompt for one subject and mode. Refuses a template that could carry the old
     solution or the stored answer (the aids mode sends the book's solution in the message)."""
-    tpl = read_text(SUBJECT_PROMPTS / f"{mode}.md")
+    prof = load_profile(cfg, subject)
+    # a profile may name its template family (owner 2026-12-04: JEE and Thomas' review questions get prompts of
+    # their own): ## family jee -> subject/jee_solve.md, jee_rewrite.md; otherwise subject/<mode>.md
+    fam = (prof.get("family") or "").strip()
+    tpl_name = f"{fam}_{mode}.md" if fam else f"{mode}.md"
+    tpl = read_text(SUBJECT_PROMPTS / tpl_name)
     for banned in ("{{OLD_SOLUTION}}", "{{STORED_ANSWER}}", "{{NEW_SOLUTION}}"):
         if banned in tpl:
             raise SystemExit(f"refusing to build the {mode} prompt: template references {banned}")
-    prof = load_profile(cfg, subject)
-    fills = {k.upper(): v for k, v in prof.items()}
+    fills = {k.upper(): v for k, v in prof.items() if k != "family"}
     fills.update({
         "NOTES_TITLE": prof["notes_title"].upper(),
         "NOTES_TITLE_LOWER": prof["notes_title"].lower(),
@@ -183,7 +197,7 @@ def system_prompt(cfg: dict, mode: str, subject: str) -> str:
         tpl = tpl.replace("{{" + k + "}}", v)
     leftover = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", tpl)))
     if leftover:
-        raise SystemExit(f"unfilled placeholders in subject/{mode}.md: {leftover}")
+        raise SystemExit(f"unfilled placeholders in subject/{tpl_name}: {leftover}")
     return tpl.strip() + "\n"
 
 
@@ -191,7 +205,7 @@ def user_text(q: dict, mode: str, feedback: dict | None, cfg: dict) -> str:
     """The question (and in aids mode the book's solution and answer); a retry adds what the
     checks said, worded as in run.user_text."""
     text = "QUESTION (in LaTeX):\n" + q["latexcode"].strip() + "\n"
-    if mode == "aids":
+    if mode in WITH_BOOK:
         text += "\nTHE BOOK'S SOLUTION (in LaTeX):\n" + q["solution"].strip() + "\n"
         if not is_blank(q["answer"], cfg["empty_answer_sentinels"]):
             text += "\nTHE BOOK'S STATED ANSWER:\n" + q["answer"].strip() + "\n"
@@ -276,7 +290,9 @@ def repair_reply(text: str, markers: list[str]) -> tuple[str, list[str]]:
     every check; the repairs are reported. The line repairs are common.repair_line_slips, and an
     END line written again after the hint's END goes (common.drop_doubled_hint_ends)."""
     lines = text.replace("\r\n", "\n").split("\n")
-    notes = repair_line_slips(lines) + drop_doubled_hint_ends(lines)
+    # owner 2026-12-04 ("repair formatting failures instead of re-solving"): also markdown bold,
+    # unescaped % & #, typographic characters, text outside the sections, an over-long 'what it is'
+    notes = repair_line_slips(lines) + drop_doubled_hint_ends(lines) + repair_text_slips(lines)
 
     def same(s: str, m: str) -> bool:
         s = s.strip()
@@ -287,6 +303,7 @@ def repair_reply(text: str, markers: list[str]) -> tuple[str, list[str]]:
             and not any(same(line, markers[0]) for line in lines) and sum(same(line, markers[1]) for line in lines) == 1):
         lines.insert(first, markers[0])
         notes.append(f"missing first marker '{markers[0]}' added")
+    notes += drop_outside_markers(lines, markers[0])
     at = [i for i, line in enumerate(lines) if line.strip().startswith("%%%")]
     drop: set[int] = set()
     k = 0  # the marker expected next
@@ -324,6 +341,18 @@ def repair_reply(text: str, markers: list[str]) -> tuple[str, list[str]]:
         elif in_key and s.startswith("PART "):
             f = [x.strip() for x in s[len("PART "):].split("|")]
             kind = f[1] if len(f) > 1 else None
+            # 'what it is' is a plain label of at most 100 characters: = : ; [ ] _ get plain spellings
+            # (at x = 0.8 m -> at x equal to 0.8 m; N_SE -> NSE) and a longer one is cut at a word
+            ask = {"NUMBER": 4, "CHOICE": 3, "TRUEFALSE": 3, "POINTS": 2}.get(kind)
+            if ask is not None and len(f) == ask + 1 + (kind == "NUMBER" and len(f) == 6) and f[ask]:
+                new = re.sub(r"\s*=\s*", " equal to ", f[ask])
+                new = re.sub(r"\s*[:;]\s*", ", ", new).replace("[", "(").replace("]", ")").replace("_", "")
+                if len(new) > 100:
+                    new = new[:101].rsplit(" ", 1)[0].rstrip(" ,;:-")
+                if new != f[ask]:
+                    f[ask] = new
+                    lines[i] = line[: len(line) - len(line.lstrip())] + "PART " + " | ".join(f)
+                    notes.append(f"line {i + 1}: 'what it is' made a plain label")
         elif in_key and s.startswith("POINT ") and kind not in (None, "POINTS") and i not in drop:
             drop.add(i)
             notes.append(f"line {i + 1}: POINT line under a {kind} part dropped")
@@ -356,7 +385,7 @@ def parse_reply(text: str, mode: str) -> tuple[dict | None, list[str]]:
     NONE), takeaways, key_text, hint (solve); book_check, takeaways, key_text, hint (aids);
     hint_tiers: every hint tier (one for a reply in the single-block form), hint being tier 1;
     repairs: what repair_reply changed."""
-    markers = SOLVE_MARKERS if mode == "solve" else AIDS_MARKERS
+    markers = markers_for(mode)
     text, _ = strip_code_fences(text)
     text, repairs = repair_reply(text, markers)
     folded, tiers, herrs = split_hint_tiers(text.split("\n"))
@@ -375,13 +404,13 @@ def parse_reply(text: str, mode: str) -> tuple[dict | None, list[str]]:
         tiers = [hint] if hint else []
     parts: dict = {"mode": mode, "takeaways": body("TAKEAWAYS"), "key_text": body("ANSWER KEY"),
                    "hint": tiers[0] if tiers else hint, "hint_tiers": tiers, "repairs": repairs}
-    if mode == "solve":
+    if mode in ("solve", "rewrite"):
         parts["solution"] = body("SOLUTION")
         notes = body("NOTES")
         parts["notes"] = None if notes == "" or notes.rstrip(".").strip().upper() == "NONE" else notes
         if not parts["solution"]:
             errors.append("empty solution body")
-    else:
+    if mode in WITH_BOOK:
         bc = lines[pos["%%% BOOK CHECK:"]].strip()[len("%%% BOOK CHECK:"):].strip()
         parts["book_check"] = bc
         if not bc:
@@ -830,7 +859,11 @@ def earlier_agreement(qid: int, attempt: int, q: dict, mode: str) -> int | None:
         return None
     for att in range(attempt - 1, 0, -1):
         f = d / f"solver_{att}.tex"
-        parts = parse_reply(read_text(f), mode)[0] if f.exists() else None
+        parts = None
+        for m in ([mode] + [x for x in ("solve", "rewrite", "aids") if x != mode]) if f.exists() else []:
+            parts = parse_reply(read_text(f), m)[0]
+            if parts is not None:
+                break
         old, _ = parse_key(parts["key_text"], q["latexcode"]) if parts else (None, [])
         if old is not None and keys_agree(key["parts"], old["parts"]):
             return att
@@ -873,7 +906,7 @@ def validate_reply(qid: int, text: str, cfg: dict, q: dict, mode: str, stored_an
     key, kerrs = parse_key(parts["key_text"], q["latexcode"])
     res["errors"] += [f"answer key: {e}" for e in kerrs]
     main: dict[str, str] = {}
-    if mode == "solve":
+    if mode in ("solve", "rewrite"):
         main["solution"] = parts["solution"]
         if parts["notes"]:
             main["notes"] = parts["notes"]
@@ -889,14 +922,14 @@ def validate_reply(qid: int, text: str, cfg: dict, q: dict, mode: str, stored_an
         res["answer_display"] = disp
     for name, body in main.items():
         res["errors"] += [f"rules [{name}]: {p}" for p in content_problems(body)]
-    if mode == "solve":
+    if mode in ("solve", "rewrite"):
         n = len(parts["solution"])
         lo = int(subj_cfg(cfg).get("solution_min_chars", 400))
         if n < lo:
             res["errors"].append(f"length: solution {n} chars < min {lo}")
         if key is not None and any(p["kind"] != "points" for p in key["parts"]) and "Final answer:" not in parts["solution"]:
             res["errors"].append("solution body has no 'Final answer:' line")
-    else:
+    if mode in WITH_BOOK:
         bc = parts["book_check"]
         res["book_check"] = bc
         if not re.fullmatch(r"OK\.?", bc, flags=re.I):
@@ -971,7 +1004,7 @@ def assemble_one(qid: int, cfg: dict, app, pc) -> dict:
     prof = load_profile(cfg, row["subject"])
 
     final = takeaways_value = None
-    if mode == "solve":
+    if mode in ("solve", "rewrite"):
         blocks = [parts["solution"].strip()]
         if parts["notes"]:
             blocks += [title(prof["notes_title"]), parts["notes"].strip()]
