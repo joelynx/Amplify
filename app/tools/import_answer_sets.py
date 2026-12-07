@@ -5,9 +5,11 @@ and I want to import as many useful sources as possible").
 Sets (downloaded by the caller into their own folders; nothing in them is executed):
   * MathArena (huggingface.co/MathArena, CC BY-NC-SA; Amplify is private): the original problems of
     AIME 2025-26, HMMT February 2023-26 and November 2025, BRUMO, SMT and CMIMC 2025. AIME goes to the
-    bank's AIME source; the others to "United States Competitions" with the contest in the subsource,
-    as the bank already files HMMT. MathArena's own numbering is kept ("Problem 4 of 30"), as its
-    sets do not say which round a problem came from. APEX (2025 problems from many competitions,
+    bank's AIME source; the others to sources of their own, as competitions with at least 15 rows in the
+    bank (owner 2026-12-04 for CMIMC, 2026-12-05: "Add own sources for HMMT, Stanford and Brown"), with
+    no problem number in the subsource (owner 2026-11-23: "Including the entire question number defeats
+    the purpose of subsource"); they were first filed in "United States Competitions" with MathArena's
+    numbering ("Problem 4 of 30"). APEX (2025 problems from many competitions,
     some reworded to have a final answer) goes to each problem's own competition, mapped by hand in
     APEX, with ", as posed in MathArena APEX" in the subsource.
   * IMO-Bench AnswerBench v2 (github.com/google-deepmind/superhuman, CC BY 4.0): 400 olympiad problems
@@ -45,18 +47,19 @@ ASSIGNMENTS = Path("pipeline/answer_sets_assignments.json")
 FIGURES_PATH = Path("app/data/appdata/answer_sets_figures.json")  # git-ignored: figures not yet drawn (their code)
 OPUS = "claude-opus-5-5"
 US = "United States Competitions"
+HMMT, SMT = "Harvard-MIT Mathematics Tournament", "Stanford Math Tournament"  # sources of their own (owner 2026-12-05)
+BRUMO, CMIMC = "Brown University Mathematics Olympiad", "Carnegie Mellon Informatics and Mathematics Competition"
 AIME = "American Invitational Mathematics Examination"
 ANSWERBENCH = "IMO-Bench AnswerBench"
 # MathArena set -> (source, subsource for problem i of n)
 MATHARENA = {
     "aime_2025": (AIME, lambda i, n: f"2025, AIME {'I' if i <= 15 else 'II'}, Problem {(i - 1) % 15 + 1}"),
     "aime_2026": (AIME, lambda i, n: f"2026, AIME {'I' if i <= 15 else 'II'}, Problem {(i - 1) % 15 + 1}"),
-    **{f"hmmt_feb_{y}": (US, lambda i, n, y=y: f"Harvard-MIT Mathematics Tournament, February {y}, Problem {i} of {n}")
-       for y in (2023, 2024, 2025, 2026)},
-    "hmmt_nov_2025": (US, lambda i, n: f"Harvard-MIT Mathematics Tournament, November 2025, Problem {i} of {n}"),
-    "brumo_2025": (US, lambda i, n: f"Brown University Mathematics Olympiad, 2025, Problem {i} of {n}"),
-    "smt_2025": (US, lambda i, n: f"Stanford Math Tournament, 2025, Problem {i} of {n}"),
-    "cmimc_2025": (US, lambda i, n: f"Carnegie Mellon Informatics and Mathematics Competition, 2025, Problem {i} of {n}"),
+    **{f"hmmt_feb_{y}": (HMMT, lambda i, n, y=y: f"February {y}") for y in (2023, 2024, 2025, 2026)},
+    "hmmt_nov_2025": (HMMT, lambda i, n: "November 2025"),
+    "brumo_2025": (BRUMO, lambda i, n: "2025"),
+    "smt_2025": (SMT, lambda i, n: "2025"),
+    "cmimc_2025": (CMIMC, lambda i, n: "2025"),
 }
 EUR, ASIA, IND, CHN = "Other European Olympiads", "Other Asian Olympiads", "Indian Olympiads", "Chinese Olympiads"
 APEX_SETS = ("apex_2025", "apex-shortlist")
@@ -67,9 +70,9 @@ APEX = {
     "All Russian 2025 11.8": ("All-Russian Olympiad", "2025, Grade 11, Problem 8"),
     "All Russian 2025 11.4": ("All-Russian Olympiad", "2025, Grade 11, Problem 4"),
     "Turkey TST 2025 P5": (EUR, "Turkey Team Selection Test, 2025, Problem 5"),
-    "SMT 2025 P8": (US, "Stanford Math Tournament, 2025, Problem 8"),
-    "SMT 2025 P42": (US, "Stanford Math Tournament, 2025, Problem 42"),
-    "SMT 2025 P43": (US, "Stanford Math Tournament, 2025, Problem 43"),
+    "SMT 2025 P8": (SMT, "2025"),
+    "SMT 2025 P42": (SMT, "2025"),
+    "SMT 2025 P43": (SMT, "2025"),
     "Serbian MO 2025 P6": (EUR, "Serbian Mathematical Olympiad, 2025, Problem 6"),
     "serbian-bmotst-2025-p5": (EUR, "Serbia Team Selection Test for the Balkan Mathematical Olympiad, 2025, Problem 5"),
     "CMM 2025 Individual P10": ("MathArena APEX", "CMM 2025 Individual P10"),
@@ -90,11 +93,11 @@ APEX = {
     "usa-tst-2025-p1": ("United States of America Team Selection Test", "2025, Problem 1"),
     "American TSTST 2025 P3": ("United States of America Team Selection Test Selection Test", "2025, Problem 3"),
     "bmmt-2025-team-p19": (US, "Berkeley mini Math Tournament, 2025, Team Round, Problem 19"),
-    "hmmt-2025-team-p10": (US, "Harvard-MIT Mathematics Tournament, February 2025, Team Round, Problem 10"),
-    "hmmt-2025-team-p4": (US, "Harvard-MIT Mathematics Tournament, February 2025, Team Round, Problem 4"),
-    "HMMT Feb 2025 C9": (US, "Harvard-MIT Mathematics Tournament, February 2025, Combinatorics Round, Problem 9"),
-    "HMMT Feb 2025 C10": (US, "Harvard-MIT Mathematics Tournament, February 2025, Combinatorics Round, Problem 10"),
-    "Brumo 2025 P30": (US, "Brown University Mathematics Olympiad, 2025, Problem 30"),
+    "hmmt-2025-team-p10": (HMMT, "February 2025, Team Round"),
+    "hmmt-2025-team-p4": (HMMT, "February 2025, Team Round"),
+    "HMMT Feb 2025 C9": (HMMT, "February 2025, Combinatorics Round"),
+    "HMMT Feb 2025 C10": (HMMT, "February 2025, Combinatorics Round"),
+    "Brumo 2025 P30": (BRUMO, "2025"),
     "AIME 2025 P14": (AIME, "2025, Problem 14 (AIME I or II not given)"),
     "AIME 2025 P15": (AIME, "2025, Problem 15 (AIME I or II not given)"),
     "indian-imotc-day2-p3": (IND, "Indian International Mathematical Olympiad Training Camp, 2025, Day 2, Problem 3"),
