@@ -480,6 +480,20 @@ _MATHRM_LABEL = re.compile(r"\\mathrm\s*\{\s*(\(?\s*[A-H]\s*\)?)\s*\}")
 _PAREN_LOWER = re.compile(r"(?<![A-Za-z0-9])\(\s*([a-h])\s*\)")
 # a LaTeX spacing command right before a label ("\quad(\mathrm{C})", FIITJEE) is a space
 _TEX_SPACE = re.compile(r"\\(?:qquad|quad|enspace|enskip|hspace\*?\{[^}]*\}|[,;:! ])")
+# Numbered options (1) (2) (3) (4) (2026-12-08, JEE Main: 1,607 rows of job 20261208-111555 printed them, often as
+# "\text{(1)}\quad ..." in display math). Not f(1), x_(1), 2(1), \mathrm{g}(5), (5)^{1/2}.
+_TEXT_NUM_LABEL = re.compile(r"\\(?:text|textbf|textrm|mathrm|mathbf)\s*\{\s*(\(\s*[1-9]\s*\))\s*\}")
+_PAREN_NUM = re.compile(r"(?<![A-Za-z0-9_^}\)\]])\(\s*([1-9])\s*\)(?!\s*[\^_])")
+
+
+def _numbered_options(latex: str) -> int | None:
+    """How many numbered labels (1), (2), ... the text prints, in any order, at least two; None otherwise."""
+    plain = _TEXT_NUM_LABEL.sub(lambda m: " " + m.group(1), _TEX_SPACE.sub(" ", latex))
+    present = {m.group(1) for m in _PAREN_NUM.finditer(plain)}
+    n = 0
+    while str(n + 1) in present:
+        n += 1
+    return n if n >= 2 else None
 
 
 def _labelled_options(latex: str) -> int | None:
@@ -523,6 +537,8 @@ def option_count(latex: str) -> int | None:
             best = (end, seq)
     found = best[1] if best else None
     more = _labelled_options(latex)
+    if more is None and (found or 0) < 2:  # numbered labels only when no letters label the options: numbered
+        more = _numbered_options(latex)    # statements beside (A)-(D) keep four options (FIITJEE, JEE Advanced)
     return found if more is None else max(found or 0, more)
 
 

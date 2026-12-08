@@ -252,6 +252,61 @@ rotation system. Go ahead with solving and embedding, and wait before classifyin
     columns), and labels after a TeX space ("\quad(\mathrm{C})"). 9 of the 11 now pass; 150150 and 153941 (labels glued
     to text) stay refused on purpose (P(A) risk). 308 of 195,241 option counts change, all upward.
   - Still to embed after the running embedding: the passes of jobs -102524, -230723 and -231103 (~30,400 rows).
+- **2026-12-08 01:42-01:55 (owner: "Commit and push the judge fix, and delete the broken label rows", then "Pause the
+  solving gracefully").**
+  - 021b9cb (the label fix) pushed. The 63 broken-label rows (55 FIITJEE, 8 Gupta and Joshi) deleted (archive
+    `pipeline/archive/deleted_broken-option-labels_20261208-014159.json`); the 6 image-only rows were kept.
+  - **Solving was paused by the owner 01:54-03:24.** Every account in `pipeline/accounts.json` is off, and the ones that were
+    on carry `"paused": true` (backup `pipeline/archive/accounts_before_pause_20261208_*.json`). run_sub finished its 8
+    replies in flight and waits ("ninth is turned off and no other account is free"), polling every ~7 min; it does
+    not exit, so the chain (pid 19848) stays on 12_the_rest_3_000_4_000_sub (2,275 received this run). This is not a
+    crash: do not restart or re-enable anything until the owner says to resume. To resume, switch on the accounts
+    marked "paused" (and drop the mark); the waiting run picks one within a minute.
+  - **Resumed 03:24 (owner: "resume solving")**: the paused accounts switched back on (states match the backup).
+  - The 5 oldest pipeline.db copies in pipeline/archive deleted (owner: "yes, delete them"; ~9 GB); the newest 3 kept.
+  - **Job out: 20261208-033340 (1,567 questions)**, pushed as aa5e47c (owner: "yes, export them"): every received row
+    except the 6 image-only option rows (146316, 152491, 152682, 152683, 156482, 156559), with the 11 complete-label
+    rows (9 should pass with 021b9cb). No pushes until it is imported.
+  - Job -033340 imported 04:11-04:15 (owner: "The judge is in"), no solver crash: 1,504 passed, 61 retry (Cambridge
+    Tripos format errors, ~4% of its 1,556), the 9 fixed label rows passed. 150150 and 153941 (labels glued to the
+    text) held with --leave, still received. No jobs out.
+  - Embedding run 2 (26,671 rows with a solution, 3,981 images) ran 03:36-06:41 (`pipeline/embed_passed_20261208.log`)
+    and stopped: **Gemini prepayment credits depleted** (402 RESOURCE_EXHAUSTED on the sync order check of batch job 90).
+    22,250 rows stored; left: jobs 90 (250) and 91 (190), already paid and listed in reembed_jobs.json, and the 3,981
+    image rows. After the owner tops up the credits: `python -m app.tools.reembed_solved --apply --resume`.
+  - 06:37 step 12_the_rest_3_000_4_000_sub ended (3,883 received this run, exit 0); 13_the_rest_4_000_5_000_subjects
+    started at 10 workers (3,753 questions).
+  - Owner topped up the Gemini credits; `reembed_solved --apply --resume` (07:5x-09:4x) collected jobs 90-91 and embedded
+    everything left: done 5,925/5,925 in 106 min (it re-planned: ~1,500 rows passed by job -033340 came in too).
+  - **09:28 the Extra.zip chain finished: "every tier sent (replies wait for judging)".** Step 13 subjects: 3,732
+    received, 21 errors (a burst of 7 stream cut-offs on third). No solver runs now. pipeline.db: 5,276 received (to
+    judge), 887 retry and 31 pending (need a solve pass), 2,863 human review.
+  - ~11:0x the owner ran /login in this session, whose config dir is `C:/Users/Lenovo/.claude-accounts/eleventh`, the
+    dir the accounts file uses for "eleventh": it now holds 24a1cseb0013's login, the account "second" uses. Until
+    eleventh is logged back in (or its entry switched off), the two entries are the same account.
+- **2026-12-08 11:1x (owner: "Switch off eleventh, start the solve pass, and export for the judge").**
+  - eleventh switched off in `pipeline/accounts.json` (backup `pipeline/archive/accounts_before_eleventh_off_*.json`).
+  - **Job out: 20261208-111555 (5,268 questions)**, pushed as caa203e: every received row except the 6 image-only and
+    the 2 glued-label option rows. No pushes until it is imported.
+  - **Solve pass running** (started 11:17, detached; `pipeline/retry_pass/run_retry_pass.cmd`, log
+    `pipeline/retry_pass/retry_pass.log`, step logs `pipeline/xtra_logs/retry_20261208_{subjects,sub}.log`): the 915
+    retry and pending rows of the Extra.zip tiers, run_subjects.py (347) then run_sub.py (568), through run_ladder.py
+    with --wait-on-limit. Left out: 1308, 13587 (pending) and 82622 (retry), older rows in no tier. A killed or crashed
+    step is restarted one ladder step down (the standing rule), by re-running the .cmd from the step that failed.
+  - Subjects step of the pass done 11:36 (290 repaired, 5 locally, 52 received); the sub step (568) runs since 11:36.
+    The .cmd's "end ... exit N" lines land in retry_pass.out, not the log ("exit 0>>" is a handle redirect in cmd).
+- **2026-12-08 ~12:xx job -111555 back (owner: "judging is complete with a large number of retries. investigate them
+  before sending for a retry").** 3,498 passed, 50 human review, 1,720 retry. NOT imported yet (waiting for the owner).
+  - 1,656 retries are option refusals (classes `pipeline/archive/option_retry_classes_20261208-111555.json`): 1,607 JEE
+    Main/Advanced rows print complete numbered options "(1)...(4)" (often `	ext{(1)}\quad` in display math), which
+    the judge never counted (JEE Main is new: 8,302 questions, 5,514 not solved yet). The rest: 25 options printed
+    without labels, 13 broken labels (8 letters, 5 numbered), 6 options only in an image, 4 lettered statements with
+    numbered options, 1 key past the options.
+  - Fix applied, uncommitted: subjects._numbered_options, used only when no letters label the options (a first version
+    with "larger count wins" and an uppercase Column II (P)-(T) raised ~270 FIITJEE/JEE Advanced 4-option rows to 5-7).
+    1,605 of the 1,656 pass with their current keys; 4,877 of 195,178 option counts change, all from none (or 1).
+  - Hold list for the import: `pipeline/archive/leave_options_20261208-111555.json` (all 1,656). The other 64 retries
+    are genuine format faults (Cambridge Tripos; 18 Thomas' Calculus replies without a 'Final answer:' line).
 - **third's focus (owner 2026-12-06 09:4x-09:5x):** "Use 3rd's 5 hour windows till 100% twice so that its weekly usage
   can be utilized better. Restart the solver if needed." and "Run its weekly till 100% too." Its weekly resets Sun
   21:00 (49% used at 09:50).

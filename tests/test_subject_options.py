@@ -96,3 +96,24 @@ def test_labels_after_a_tex_space_are_counted() -> None:
     q = ("find the height.\n\\[\n(\\mathrm{A})\\frac{1}{g}\\quad(\\mathrm{C})\\frac{2}{g}\n\\]\n\n"
          "\\[\n(\\mathrm {B}) \\frac{3}{g}\\quad(\\mathrm {D}) \\frac{4}{g}\n\\]")
     assert subjects.option_count(q) == 4
+
+
+
+def test_numbered_options_are_counted() -> None:
+    # 2026-12-08 (job 20261208-111555, JEE Main): "(1) ... (4)" inline, and "\text{(1)}\quad ..." in display math
+    assert subjects.option_count("The area is: (1) \\(\\frac{14}{3}\\) (2) \\(\\frac{56}{3}\\) (3) 8 (4) 9") == 4
+    q = "Then\n\\[\n\\text{(1)}\\quad x=1\n\\]\n\\[\n\\text{(2)}\\quad x=2\n\\]\n\\[\n\\text {(3)}\\quad x=3\n\\]\n(4) x=4"
+    assert subjects.option_count(q) == 4
+    spec, errors = subjects.parse_key("PART a | CHOICE | c", q)
+    assert not errors
+
+
+def test_numbers_in_maths_are_not_options() -> None:
+    # f(1), \mathrm{g}(5), (5)^{1/2} are values, not labels
+    assert subjects.option_count("Find f(1) + f(2) where \\(\\mathrm{g}(3)\\) and \\((5)^{1/2}\\) are known.") is None
+    assert subjects.option_count("Roots of x^2+(20)^{1/4}x+(5)^{1/2}=0: (1) 10 (2) 100 (3) 50 (4) 160") == 4
+
+
+def test_numbered_statements_beside_lettered_options_keep_the_letters() -> None:
+    q = "Statements (1) x>0 (2) y>0 (3) z>0 (4) w>0 (5) v>0. Which hold?\n(A) 1 and 2\n(B) 2 and 3\n(C) 3 and 4\n(D) all"
+    assert subjects.option_count(q) == 4
